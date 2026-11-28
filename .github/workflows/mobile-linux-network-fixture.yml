@@ -1,0 +1,23 @@
+name: Mobile Linux network fixture static checks
+on:
+  push:
+    branches: ["codex/mobile-linux-foundation"]
+    paths:
+      - "mobile/system/integration/network-fixture.sh"
+      - ".github/workflows/mobile-linux-network-fixture.yml"
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sh -n mobile/system/integration/network-fixture.sh
+      - name: Refuse ordinary CI host
+        run: |
+          if sudo sh mobile/system/integration/network-fixture.sh; then
+            echo "Fixture unexpectedly accepted host"
+            exit 1
+          fi
