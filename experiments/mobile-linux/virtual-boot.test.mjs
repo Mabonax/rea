@@ -21,7 +21,7 @@ test("execution requires approval",async()=>{
 });
 
 test("legacy tc is disabled while static linking and init applets remain enabled",()=>{
- for(const tc of ["CONFIG_TC=y","CONFIG_TC=n","# CONFIG_TC is not set",""]){
+ for(const tc of ["CONFIG_TC=y","CONFIG_TC=n","# CONFIG_TC is not set","","CONFIG_TC=y\n# CONFIG_TC is not set\nCONFIG_TC=y"]){
   const c=staticConfig(tc+"\nCONFIG_OTHER=y\n");
   assert.equal(c.split(/\r?\n/u).filter(line=>line.includes("CONFIG_TC")).length,1);
   assert.ok(c.includes("# CONFIG_TC is not set"));

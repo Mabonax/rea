@@ -21,7 +21,8 @@ both artifacts, uses TCG, disables networking and the monitor, captures serial
 stdout up to a combined 4 MiB process-output budget, and stops at a complete
 success-marker line or failure/timeout. Stderr is counted but not persisted.
 A guest marker is evidence of reported guest progress, not independent hardware
-attestation. No physical deployment or interactive guest shell is enabled.
+attestation. The automated runner ends at the marker. The separate
+[development launcher](BUSYBOX-COMPAT.md) keeps the guest serial shell open.
 
 Synthetic unit tests do not execute a real build or boot. Verify an actual
 kernel and BusyBox build and capture the boot report before calling v0.1 bootable.
