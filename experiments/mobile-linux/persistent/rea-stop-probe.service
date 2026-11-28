@@ -1,0 +1,10 @@
+[Unit]
+Description=REA shutdown acceptance probe
+ConditionKernelCommandLine=rea.accept=1
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+ExecStop=/bin/sh -c "echo REA_SERVICE_STOPPED > /dev/ttyAMA0"
+StandardOutput=journal+console

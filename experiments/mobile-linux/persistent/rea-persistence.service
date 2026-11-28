@@ -1,0 +1,14 @@
+[Unit]
+Description=REA persistent-machine acceptance check
+ConditionKernelCommandLine=rea.accept=1
+Requires=rea-stop-probe.service dbus.service
+After=rea-stop-probe.service dbus.service systemd-journald.service systemd-udevd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rea-persistence
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

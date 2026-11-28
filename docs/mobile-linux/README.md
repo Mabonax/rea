@@ -30,3 +30,7 @@ node experiments/mobile-linux/plan.mjs experiments/mobile-linux/example.json
 No bypass of secure boot or access controls, no extraction of personal data, no automatic flashing, no redistribution of proprietary firmware without permission. Treat downloaded artifacts as untrusted data, never execute extracted binaries. Device mutations require a separate reviewed workflow and explicit approval. Never claim bootability based on a static profile.
 
 See AUDIT.md for baseline findings.
+
+The [persistent ARM64 development target](PERSISTENT.md) documents the separate
+source-built QEMU system with a Debian ext4 root disk. The
+[BusyBox diagnostic boot](VIRTUAL-BOOT.md) has its own build and verification path.
