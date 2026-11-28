@@ -73,7 +73,7 @@ jobs:
       - name: Build isolated network guest and execute acceptance
         run: |
           root="$RUNNER_TEMP/rea-network"
-          node --test mobile/system/integration/network-kernel.test.mjs
+          node --test mobile/system/integration/network-kernel.test.mjs experiments/mobile-linux/persistent.test.mjs
           node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" "$REA_DEBIAN_KEYRING" "$root/output"
       - name: Preserve evidence
         if: always()
@@ -87,6 +87,8 @@ jobs:
             ${{ runner.temp }}/rea-network/input.json
             ${{ runner.temp }}/rea-network/output/**/pipeline-report.json
             ${{ runner.temp }}/rea-network/output/**/network-report.json
+            ${{ runner.temp }}/rea-network/output/**/persistence-report.json
+            ${{ runner.temp }}/rea-network/output/**/bootstrap-report.json
             ${{ runner.temp }}/rea-network/output/**/build-manifest.json
             ${{ runner.temp }}/rea-network/output/**/manifest.json
             ${{ runner.temp }}/rea-network/output/**/*.log

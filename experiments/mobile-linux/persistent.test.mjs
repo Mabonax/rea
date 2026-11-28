@@ -198,3 +198,14 @@ test(
     }
   },
 );
+
+test("persistence accepts observed serial getty reset only before exact stop marker", () => {
+  const opts = { boot: "read", token, kernelRelease, exitCode: 0 };
+  const prefix = "\x1b[!p\x1b]104\x07\x1b[?7h\x1b[6n\x1b[32766;32766H\x1b[6n";
+  const serial = `REA_SYSTEM_OK ${token} ${kernelRelease}\r\nREA_PERSISTENCE_OK ${token}\r\n${prefix}REA_SERVICE_STOPPED\r\n[ 21.862760] reboot: Power down\r\n`;
+  assert.equal(classifyPersistentBoot(serial, opts), true);
+  assert.equal(classifyPersistentBoot(serial.replace(prefix, "untrusted "), opts), false);
+  assert.equal(classifyPersistentBoot(serial.replace("REA_SERVICE_STOPPED", "REA_SERVICE_STOPPED_EXTRA"), opts), false);
+  assert.equal(classifyPersistentBoot(serial.replace(prefix, prefix + "x"), opts), false);
+  assert.equal(classifyPersistentBoot(serial, {...opts, exitCode: 1}), false);
+});

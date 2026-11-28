@@ -12,6 +12,9 @@ import {
 
 const outputLimit = 4 * 1024 * 1024;
 
+// Serial getty may reset the terminal immediately before the stop marker.
+// Accept only the observed terminal-reset prefix, not arbitrary text or escapes.
+const terminalReset = "\x1b[!p\x1b]104\x07\x1b[?7h\x1b[6n\x1b[32766;32766H\x1b[6n";
 export function classifyPersistentBoot(
   output,
   { boot, token, kernelRelease, exitCode },
@@ -40,7 +43,9 @@ export function classifyPersistentBoot(
     boot === "write" ? /reboot: Restarting system$/u : /reboot: Power down$/u;
   const system = lines.indexOf(`REA_SYSTEM_OK ${token} ${kernelRelease}`);
   const persistence = lines.indexOf(`${event} ${token}`);
-  const stop = lines.indexOf("REA_SERVICE_STOPPED");
+  const stop = lines.findIndex((line) =>
+    line === "REA_SERVICE_STOPPED" || line === terminalReset + "REA_SERVICE_STOPPED",
+  );
   return (
     system >= 0 &&
     system < persistence &&
