@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createBuildPlan } from "../../../experiments/mobile-linux/build-plan.mjs";
 import { networkKernelPlan, checkNetworkKernel } from "./network-kernel.mjs";
 const input={schema_version:1,target:"qemu-arm64-virt-persistent",kernel:{revision:"a".repeat(40),archive_sha256:"b".repeat(64)},jobs:2,virtio_extras:false};
 test("network fixture requires built-in drivers without altering baseline plan",()=>{
  const p=networkKernelPlan(input);
+ assert.deepEqual(p,createBuildPlan({...input,target:"qemu-arm64-virt-network-fixture"}));
+ assert.equal(createBuildPlan(input).configuration.CONFIG_VETH,undefined);
  assert.equal(p.configuration.CONFIG_EXT4_FS,"y");
  assert.equal(p.configuration.CONFIG_NF_TABLES_INET,"y");
  assert.equal(p.configuration.CONFIG_VETH,"y");

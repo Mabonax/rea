@@ -83,7 +83,9 @@ export async function bootstrapForeign({
   keyring,
   mirror = debianMirror,
   cache,
+  profile = "baseline",
 }) {
+  if (!["baseline", "network-fixture"].includes(profile)) throw new TypeError("Invalid bootstrap profile");
   validateMirror(mirror);
   await requireArtifact(await realpath(keyring), 8 * mib);
   const root = join(work, "foreign-root");
@@ -99,7 +101,7 @@ export async function bootstrapForeign({
     "--foreign",
     "--force-check-sig",
     "--keyring=" + keyring,
-    "--include=" + include,
+    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : ""),
   ];
   if (cache) {
     if (!isAbsolute(cache) || !(await lstat(cache)).isDirectory())

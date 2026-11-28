@@ -27,6 +27,19 @@ const optional = Object.freeze({
   CONFIG_EXT4_FS: "y",
 });
 const persistentTarget = "qemu-arm64-virt-persistent";
+const networkTarget = "qemu-arm64-virt-network-fixture";
+export const networkRequirements = Object.freeze({
+  CONFIG_VETH: "y",
+  CONFIG_NET_NS: "y",
+  CONFIG_INET: "y",
+  CONFIG_IPV6: "y",
+  CONFIG_NETFILTER: "y",
+  CONFIG_NETFILTER_ADVANCED: "y",
+  CONFIG_NF_CONNTRACK: "y",
+  CONFIG_NF_TABLES: "y",
+  CONFIG_NF_TABLES_INET: "y",
+  CONFIG_NFT_CT: "y",
+});
 const persistent = Object.freeze({
   ...optional,
   CONFIG_DEVTMPFS_MOUNT: "y",
@@ -63,7 +76,8 @@ const digest = (x) => typeof x === "string" && /^[a-f0-9]{64}$/u.test(x);
 const revision = (x) => typeof x === "string" && /^[a-f0-9]{40}$/u.test(x);
 
 export function createBuildPlan(input) {
-  const isPersistent = input?.target === persistentTarget;
+  const isNetwork = input?.target === networkTarget;
+  const isPersistent = isNetwork || input?.target === persistentTarget;
   if (
     !record(input) ||
     input.schema_version !== 1 ||
@@ -84,6 +98,7 @@ export function createBuildPlan(input) {
   const requested = {
     ...required,
     ...(isPersistent ? persistent : input.virtio_extras ? optional : {}),
+    ...(isNetwork ? networkRequirements : {}),
   };
   const fragment =
     Object.keys(requested)
@@ -119,7 +134,7 @@ export function createBuildPlan(input) {
       "verify_effective_config",
       "compile_image",
       ...(isPersistent
-        ? ["bootstrap_debian", "build_ext4_disk", "verify_qemu_persistence"]
+        ? ["bootstrap_debian", "build_ext4_disk", "verify_qemu_persistence", ...(isNetwork ? ["verify_network_fixture"] : [])]
         : ["build_static_busybox", "assemble_initramfs", "qemu_boot_test"]),
     ],
     toolchain: { prefix: "aarch64-linux-gnu-", kernel_arch: "arm64" },

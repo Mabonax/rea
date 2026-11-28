@@ -1,0 +1,60 @@
+name: Mobile Linux network runtime
+on:
+  push:
+    branches: ["codex/mobile-linux-foundation"]
+    paths:
+      - ".github/workflows/mobile-linux-network-runtime.yml"
+      - "mobile/system/integration/network-*"
+      - "experiments/mobile-linux/build-plan.mjs"
+      - "experiments/mobile-linux/build-executor.mjs"
+      - "experiments/mobile-linux/persistent/**"
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      KREV: adc218676eef25575469234709c2d87185ca223a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross make bc bison flex libssl-dev libelf-dev qemu-system-arm debootstrap debian-archive-keyring fakeroot e2fsprogs kmod gpgv
+      - name: Prepare pinned kernel source
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rea-network"
+          mkdir -p "$root/output" "$root/kernel"
+          git init -q "$root/kernel.git"
+          git -C "$root/kernel.git" fetch --no-tags --depth=1 https://github.com/torvalds/linux.git "$KREV"
+          test "$(git -C "$root/kernel.git" rev-parse FETCH_HEAD)" = "$KREV"
+          git -C "$root/kernel.git" fsck --full --no-dangling
+          git -C "$root/kernel.git" archive --format=tar.gz --output="$root/kernel.tar.gz" "$KREV"
+          tar -xzf "$root/kernel.tar.gz" -C "$root/kernel" --no-same-owner --no-same-permissions
+          export KHASH="$(sha256sum "$root/kernel.tar.gz" | cut -d' ' -f1)"
+          node -e 'const fs=require("node:fs");const e=process.env;fs.writeFileSync(process.argv[1],JSON.stringify({schema_version:1,target:"qemu-arm64-virt-network-fixture",kernel:{revision:e.KREV,archive_sha256:e.KHASH},jobs:2,virtio_extras:false},null,2))' "$root/input.json"
+      - name: Build isolated network guest and execute acceptance
+        run: |
+          root="$RUNNER_TEMP/rea-network"
+          node --test mobile/system/integration/network-kernel.test.mjs
+          node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" /usr/share/keyrings/debian-archive-keyring.gpg "$root/output"
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: network-runtime-evidence
+          path: |
+            ${{ runner.temp }}/rea-network/input.json
+            ${{ runner.temp }}/rea-network/output/**/pipeline-report.json
+            ${{ runner.temp }}/rea-network/output/**/network-report.json
+            ${{ runner.temp }}/rea-network/output/**/build-manifest.json
+            ${{ runner.temp }}/rea-network/output/**/manifest.json
+            ${{ runner.temp }}/rea-network/output/**/*.log
+          if-no-files-found: warn
