@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C
+[ "$#" -eq 2 ]
+operation=$1 id=$2
+case "$operation" in check|run) ;; *) exit 2 ;; esac
+case "$id" in [!a-z]*|*[!a-z0-9-]*|'') exit 2 ;; esac
+[ "${#id}" -le 20 ]
+current=$(id -u)
+[ "$current" -ne 0 ]
+record="/etc/rea-core/apps/$id"
+[ -f "$record" ] && [ ! -L "$record" ] || exit 1
+[ "$(stat -c '%u:%a:%h' -- "$record")" = '0:644:1' ]
+read -r uid generation extra < "$record"
+[ -z "$extra" ] && [ "$uid" -eq "$current" ] || exit 1
+printf '%s\n' "$generation" | grep -Eq '^[a-f0-9]{32}$'
+program="/usr/local/lib/rea-apps/$id/$generation"
+[ -f "$program" ] && [ ! -L "$program" ] || exit 1
+[ "$(stat -c '%u:%g:%a:%h' -- "$program")" = "0:$(id -g):550:1" ]
+if [ "$operation" = run ]; then exec "$program"; fi

@@ -49,3 +49,5 @@ delegation, and production network or cryptographic capabilities remain future
 work. The existing ARM64 integration checks enrollment, cross-UID isolation,
 grant and revoke, re-enrollment, journald, and reboot persistence on a
 disposable derivative.
+
+See the [trusted application launcher](APPLICATION-LAUNCHER.md) for root-managed registration and startup.

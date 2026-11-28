@@ -1,0 +1,36 @@
+[Unit]
+Description=REA enrolled application %i
+Requires=rea-core.service
+After=rea-core.service
+
+[Service]
+Type=exec
+User=rea-app-%i
+Group=rea-app-%i
+ExecStartPre=/usr/local/libexec/rea-app-run check %i
+ExecStart=/usr/local/libexec/rea-app-run run %i
+StateDirectory=rea-app-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/rea-app-%i
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryMax=64M
+TasksMax=16
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+StandardOutput=journal
+StandardError=journal

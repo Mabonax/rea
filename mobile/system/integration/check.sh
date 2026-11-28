@@ -16,6 +16,15 @@ reject() {
         return 1
     fi
 }
+wait_for_result() {
+    attempt=0
+    while [ "$attempt" -lt 15 ]; do
+        if [ -s "$1" ]; then return 0; fi
+        attempt=$((attempt+1))
+        sleep 1
+    done
+    return 1
+}
 config=/var/lib/rea-core/config.json
 expected_file=/var/lib/rea/acceptance/phase17.expected
 bus=org.realinux.Mobile1
@@ -61,6 +70,13 @@ case " $(cat /proc/cmdline) " in
     runuser -u rea-app-reader -- rea-mobile --json app status | grep -Fq '"id":"reader"'
     reject AccessDenied runuser -u rea-app-other -- rea-mobile app status
     admin app list | grep -Fq '"status_read":false'
+    step=launcher-reboot
+    [ ! -e /var/lib/rea-app-reader/result ]
+    rea-appctl start reader
+    wait_for_result /var/lib/rea-app-reader/result
+    grep -Fq '"id":"reader"' /var/lib/rea-app-reader/result
+    rea-appctl stop reader
+    emit REA_LAUNCHER_PERSISTED
     emit REA_APP_PERMISSIONS_PERSISTED
     step=shutdown
     systemctl stop rea-core.service
@@ -188,6 +204,61 @@ journalctl --sync
 journalctl -b -u rea-core.service -o cat --no-pager |
   grep -E '"event_id":"permission\.(granted|revoked)"' > /dev/ttyAMA0
 emit REA_APP_PERMISSIONS_OK
+
+step=launcher-install
+install -d -m 0755 /run/rea-launcher-check
+cat > /run/rea-launcher-check/program <<'PROGRAM'
+#!/bin/sh
+set -eu
+if [ "$(id -un)" = rea-app-other ]; then
+    [ ! -r /var/lib/rea-app-reader/result ]
+    [ ! -x /usr/local/lib/rea-apps/reader ]
+fi
+if rea-mobile --json app status > result.next 2> failure; then
+    mv result.next result
+else
+    grep -Fq AccessDenied failure
+    printf 'denied\n' > result
+fi
+exec sleep 300
+PROGRAM
+chmod 0755 /run/rea-launcher-check/program
+ln -s program /run/rea-launcher-check/link
+if rea-appctl install reader /run/rea-launcher-check/link; then exit 1; fi
+if runuser -u rea -- rea-appctl install reader /run/rea-launcher-check/program; then exit 1; fi
+if rea-appctl start reader; then exit 1; fi
+rea-appctl install reader /run/rea-launcher-check/program
+rea-appctl install other /run/rea-launcher-check/program
+step=launcher-isolation
+rea-appctl start reader
+wait_for_result /var/lib/rea-app-reader/result
+grep -Fq '"id":"reader"' /var/lib/rea-app-reader/result
+launcher_pid=$(systemctl show -p MainPID --value rea-app@reader.service)
+[ "$launcher_pid" -gt 0 ]
+[ "$(awk '/^Uid:/{print $2}' "/proc/$launcher_pid/status")" = "$(id -u rea-app-reader)" ]
+grep -Eq '^NoNewPrivs:[[:space:]]+1$' "/proc/$launcher_pid/status"
+grep -Eq '^Seccomp:[[:space:]]+2$' "/proc/$launcher_pid/status"
+grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$launcher_pid/status"
+[ "$(readlink "/proc/$launcher_pid/ns/net")" != "$(readlink /proc/1/ns/net)" ]
+[ "$(stat -c '%U:%a' /var/lib/rea-app-reader)" = 'rea-app-reader:700' ]
+rea-appctl start other
+wait_for_result /var/lib/rea-app-other/result
+grep -Fxq denied /var/lib/rea-app-other/result
+rea-appctl stop other
+
+step=launcher-removal
+generation=$(cut -d ' ' -f 2 /etc/rea-core/apps/reader)
+rea-enroll-app remove reader
+[ -f "/var/lib/rea-retired-apps/reader-$generation.program" ]
+[ -f "/var/lib/rea-retired-apps/reader-$generation.state/result" ]
+[ ! -e /var/lib/rea-app-reader ]
+if runuser -u rea-app-reader -- test -x /var/lib/rea-retired-apps; then exit 1; fi
+if systemctl is-active --quiet rea-app@reader.service; then exit 1; fi
+rea-enroll-app add reader
+admin app grant reader app.status.read
+if rea-appctl start reader; then exit 1; fi
+rea-appctl install reader /run/rea-launcher-check/program
+emit REA_LAUNCHER_OK
 
 step=persist
 label="phase17-$(cat /proc/sys/kernel/random/boot_id)"

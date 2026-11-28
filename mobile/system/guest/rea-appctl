@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[ "$(id -u)" -eq 0 ]
+grep -Fxq 'ID=rea-mobile' /etc/os-release
+[ "$#" -ge 2 ] || { echo 'usage: rea-appctl install ID ABSOLUTE_PROGRAM | start ID | stop ID' >&2; exit 2; }
+operation=$1 id=$2
+case "$id" in [!a-z]*|*[!a-z0-9-]*|'') exit 2 ;; esac
+[ "${#id}" -le 20 ]
+unit="rea-app@$id.service"
+record="/etc/rea-core/apps/$id"
+programs=/usr/local/lib/rea-apps
+umask 077
+exec 9>/etc/rea-core/enrollment.lock
+flock -x 9
+case "$operation" in
+    install)
+        [ "$#" -eq 3 ]
+        [ -f "$record" ] && [ ! -L "$record" ] || exit 1
+        read -r uid generation extra < "$record"
+        [ -z "$extra" ] && [ "$uid" -eq "$(id -u "rea-app-$id")" ] || exit 1
+        printf '%s\n' "$generation" | grep -Eq '^[a-f0-9]{32}$'
+        source=$3
+        case "$source" in /*) ;; *) exit 2 ;; esac
+        [ "$source" = "$(realpath -e -- "$source")" ]
+        [ -f "$source" ] && [ ! -L "$source" ] || exit 1
+        case "$(stat -c '%u:%a:%h' -- "$source")" in
+            0:555:1|0:755:1) ;;
+            *) echo 'program must be a root-owned regular executable with mode 0555 or 0755' >&2; exit 1 ;;
+        esac
+        size=$(stat -c %s -- "$source")
+        [ "$size" -gt 0 ] && [ "$size" -le 33554432 ] || exit 1
+        parent=$(dirname -- "$source")
+        while [ "$parent" != / ]; do
+            [ "$(stat -c %u -- "$parent")" -eq 0 ]
+            mode=$(stat -c %a -- "$parent")
+            [ "$((0$mode & 022))" -eq 0 ]
+            parent=$(dirname -- "$parent")
+        done
+        systemctl stop "$unit"
+        install -d -m 0750 -o root -g "rea-app-$id" "$programs/$id"
+        target="$programs/$id/$generation"
+        temporary=$(mktemp "$programs/$id/.program.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        install -m 0550 -o root -g "rea-app-$id" -- "$source" "$temporary"
+        mv -T -- "$temporary" "$target"
+        ;;
+    start)
+        [ "$#" -eq 2 ]
+        systemctl start "$unit"
+        ;;
+    stop)
+        [ "$#" -eq 2 ]
+        systemctl stop "$unit"
+        ;;
+    *) exit 2 ;;
+esac

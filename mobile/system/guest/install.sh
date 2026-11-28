@@ -19,7 +19,11 @@ admin_uid=$(id -u rea-admin)
 [ "$admin_uid" != "$(id -u rea-core)" ]
 
 install -d -m 0755 /usr/local/sbin /usr/local/bin /usr/local/share/rea-core /etc/dbus-1/system.d
-install -d -m 0755 /etc/rea-core /etc/rea-core/apps
+install -d -m 0755 /etc/rea-core /etc/rea-core/apps /usr/local/lib/rea-apps /usr/local/libexec
+install -d -m 0700 /var/lib/rea-retired-apps
+install -m 0755 "$directory/rea-appctl" /usr/local/sbin/rea-appctl
+install -m 0555 "$directory/rea-app-run" /usr/local/libexec/rea-app-run
+install -m 0644 "$directory/rea-app@.service" /etc/systemd/system/rea-app@.service
 install -m 0755 "$directory/rea-enroll-app" /usr/local/sbin/rea-enroll-app
 install -m 0755 "$directory/rea-core" /usr/local/sbin/rea-core
 install -m 0755 "$directory/rea-mobile" /usr/local/bin/rea-mobile

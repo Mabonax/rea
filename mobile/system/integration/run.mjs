@@ -27,6 +27,9 @@ const logLimit = 4 * 1024 * 1024;
 const guestFiles = [
   "install.sh",
   "rea-enroll-app",
+  "rea-appctl",
+  "rea-app-run",
+  "rea-app@.service",
   "rea-core.service",
   "org.realinux.Mobile1.conf",
   "config.schema.json",
@@ -269,6 +272,7 @@ async function main() {
           "REA_PHASE17_SERVICE_OK",
           "REA_PHASE17_SECURITY_OK",
           "REA_APP_PERMISSIONS_OK",
+          "REA_LAUNCHER_OK",
           "REA_PHASE17_WRITTEN",
         ],
         "Restarting system",
@@ -277,6 +281,7 @@ async function main() {
         "read",
         [
           "REA_PHASE17_SERVICE_OK",
+          "REA_LAUNCHER_PERSISTED",
           "REA_APP_PERMISSIONS_PERSISTED",
           "REA_PHASE17_PERSISTED_AND_STOPPED",
         ],

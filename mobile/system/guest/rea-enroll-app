@@ -16,6 +16,12 @@ record="$base/apps/$id"
 umask 077
 exec 9>"$base/enrollment.lock"
 flock -x 9
+retire() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 0; fi
+    [ ! -L "$1" ]
+    [ ! -e "$2" ] && [ ! -L "$2" ] || exit 1
+    mv -T -- "$1" "$2"
+}
 case "$operation" in
     add)
         if [ -e "$record" ] || [ -L "$record" ]; then
@@ -44,6 +50,14 @@ case "$operation" in
             echo "no regular enrollment record" >&2
             exit 1
         fi
+        read -r uid generation extra < "$record"
+        [ -z "$extra" ] && [ "$uid" -eq "$(id -u "$account")" ] || exit 1
+        printf '%s\n' "$generation" | grep -Eq '^[a-f0-9]{32}$'
+        systemctl stop "rea-app@$id.service"
+        retired=/var/lib/rea-retired-apps
+        [ ! -L "$retired" ] && [ "$(stat -c '%u:%a' "$retired")" = '0:700' ] || exit 1
+        retire "/usr/local/lib/rea-apps/$id/$generation" "$retired/$id-$generation.program"
+        retire "/var/lib/rea-app-$id" "$retired/$id-$generation.state"
         rm -- "$record"
         # Keep the locked account and UID reserved. Re-enrollment gets a fresh generation.
         ;;
