@@ -3,7 +3,7 @@ on:
   push:
     branches: ["codex/mobile-linux-foundation"]
     paths:
-      - "mobile/system/integration/network-fixture.sh"
+      - "mobile/system/integration/network-*"
       - ".github/workflows/mobile-linux-network-fixture.yml"
 permissions:
   contents: read
@@ -14,7 +14,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sh -n mobile/system/integration/network-fixture.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: |
+          sh -n mobile/system/integration/network-fixture.sh
+          sh -n mobile/system/integration/network-init.sh
+          node --check mobile/system/integration/network-boot.mjs
+          node --test mobile/system/integration/network-kernel.test.mjs
       - name: Refuse ordinary CI host
         run: |
           if sudo sh mobile/system/integration/network-fixture.sh; then

@@ -1,0 +1,110 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, realpath, readFile, writeFile, open } from "node:fs/promises";
+import { join, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { hashFile } from "../../../experiments/mobile-linux/build-executor.mjs";
+import { requireArtifact, diskLimit, kernelLimit, persistentQemuArguments } from "../../../experiments/mobile-linux/persistent/qemu.mjs";
+
+const exec = promisify(execFile);
+const asset = (name) => fileURLToPath(new URL(name, import.meta.url));
+const maxLog = 4 * 1024 * 1024;
+function quote(path) {
+  if (/[\r\n"\\]/u.test(path)) throw new Error("Unsupported debugfs path");
+  return '"' + path + '"';
+}
+async function stage(disk, source, target) {
+  for (const op of [
+    `write ${quote(source)} ${target}`,
+    `set_inode_field ${target} uid 0`,
+    `set_inode_field ${target} gid 0`,
+    `set_inode_field ${target} mode 0100755`,
+  ]) {
+    const { stderr } = await exec("debugfs", ["-w", "-R", op, disk]);
+    if (stderr.trim().split("\n").length !== 1) throw new Error(stderr.trim());
+  }
+}
+async function boot(kernel, disk, logPath) {
+  const args = persistentQemuArguments({ kernel, disk, network: "off" });
+  args[args.length - 1] += " init=/rea-network-init rea.network-fixture=1";
+  const log = await open(logPath, "wx", 0o600);
+  const chunks = [];
+  let bytes = 0, failure = null;
+  try {
+    const code = await new Promise((resolve) => {
+      const child = spawn("qemu-system-aarch64", args, {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stop = (reason) => {
+        failure = reason;
+        child.kill("SIGKILL");
+      };
+      const timer = setTimeout(() => stop("QEMU timeout"), 180000);
+      const capture = (chunk) => {
+        if (failure) return;
+        bytes += chunk.length;
+        if (bytes > maxLog) return stop("Serial output limit exceeded");
+        chunks.push(chunk);
+      };
+      child.stdout.on("data", capture);
+      child.stderr.on("data", capture);
+      child.once("error", (err) => { failure = err.message; });
+      child.once("close", (code) => { clearTimeout(timer); resolve(code); });
+    });
+    const data = Buffer.concat(chunks);
+    await log.writeFile(data);
+    const lines = data.toString().split(/\r?\n/u).slice(0, -1);
+    const marker = lines.indexOf("REA_NETWORK_FIXTURE_OK");
+    const poweroff = lines.findIndex((line) => line.endsWith("reboot: Power down"));
+    return {
+      accepted: code === 0 && !failure && marker >= 0 && poweroff > marker &&
+        !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)),
+      exit_code: code, failure, marker_observed: marker >= 0,
+      graceful_poweroff_observed: poweroff > marker && marker >= 0,
+    };
+  } finally {
+    await log.close();
+  }
+}
+async function main() {
+  const [flag, baseline, output, ...extra] = process.argv.slice(2);
+  if (flag !== "--execute" || extra.length ||
+      ![baseline, output].every((p) => typeof p === "string" && isAbsolute(p)))
+    throw new Error("Usage: network-boot.mjs --execute PREPARED_PACKAGE OUTPUT_ROOT");
+  const kernel = join(baseline, "Image"), source = join(baseline, "rootfs.ext4");
+  await requireArtifact(kernel, kernelLimit);
+  await requireArtifact(source, diskLimit);
+  const manifest = JSON.parse(await readFile(join(baseline, "build-manifest.json"), "utf8"));
+  const kernelHash = await hashFile(kernel, kernelLimit);
+  const diskHash = await hashFile(source, diskLimit);
+  if (kernelHash !== manifest.kernel.sha256 || diskHash !== manifest.disk.sha256)
+    throw new Error("Baseline artifact digest mismatch");
+  const work = await mkdtemp(join(await realpath(output), "rea-network-"));
+  console.log(work);
+  const report = { schema_version: 1, status: "running", kernel_sha256: kernelHash,
+    seed_disk_sha256: diskHash, network: "off", application_enforcement: "not_tested" };
+  const save = () => writeFile(join(work, "network-report.json"), JSON.stringify(report, null, 2)+"\n");
+  await save();
+  try {
+    const disk = join(work, "trial.ext4");
+    await exec("cp", ["--reflink=auto", "--sparse=always", source, disk]);
+    if (await hashFile(disk, diskLimit) !== diskHash) throw new Error("Trial copy digest mismatch");
+    await stage(disk, asset("./network-fixture.sh"), "/rea-network-fixture");
+    await stage(disk, asset("./network-init.sh"), "/rea-network-init");
+    const log = join(work, "serial.log");
+    report.boot = await boot(kernel, disk, log);
+    report.serial_sha256 = await hashFile(log, maxLog);
+    if (!report.boot.accepted) throw new Error("Network fixture runtime failed; inspect serial.log");
+    const fsck = await exec("e2fsck", ["-f", "-n", disk]);
+    await writeFile(join(work, "fsck.log"), fsck.stdout + fsck.stderr);
+    if (await hashFile(source, diskLimit) !== diskHash || await hashFile(kernel, kernelLimit) !== kernelHash)
+      throw new Error("Protected artifact changed");
+    report.status = "fixture_runtime_verified";
+  } catch (err) {
+    report.status = "failed";
+    report.failure = err.message;
+    throw err;
+  } finally { await save(); }
+}
+main().catch((err) => { console.error(err.message); process.exitCode = 1; });
