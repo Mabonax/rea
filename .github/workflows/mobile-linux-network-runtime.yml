@@ -36,11 +36,21 @@ jobs:
           opts=(-o "Dir::Etc::sourcelist=$root/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$root/lists")
           sudo apt-get "${opts[@]}" update
           cd "$root/packages"
-          apt-get "${opts[@]}" download debootstrap
+          apt-get "${opts[@]}" download debootstrap debian-archive-keyring
           test "$(find . -maxdepth 1 -name 'debootstrap_*.deb' | wc -l)" -eq 1
+          test "$(find . -maxdepth 1 -name 'debian-archive-keyring_*.deb' | wc -l)" -eq 1
           sha256sum ./*.deb > "$root/tool-provenance.txt"
-          dpkg-deb -f ./*.deb Package Version Architecture >> "$root/tool-provenance.txt"
-          dpkg-deb -x ./*.deb "$root/extracted"
+          for package in ./*.deb; do
+            dpkg-deb -f "$package" Package Version Architecture >> "$root/tool-provenance.txt"
+            dpkg-deb -x "$package" "$root/extracted"
+          done
+          keyring="$root/extracted/usr/share/keyrings/debian-archive-keyring.gpg"
+          test -s "$keyring"
+          release=$(find "$root/lists" -maxdepth 1 -name '*_dists_trixie_InRelease' -print -quit)
+          test -n "$release"
+          gpgv --keyring "$keyring" "$release" > "$root/keyring-verification.log" 2>&1
+          sha256sum "$keyring" "$release" >> "$root/tool-provenance.txt"
+          printf 'REA_DEBIAN_KEYRING=%s\n' "$keyring" >> "$GITHUB_ENV"
           export DEBOOTSTRAP_DIR="$root/extracted/usr/share/debootstrap"
           tool="$root/extracted/usr/sbin/debootstrap"
           "$tool" --help > "$root/help.txt" 2>&1
@@ -64,7 +74,7 @@ jobs:
         run: |
           root="$RUNNER_TEMP/rea-network"
           node --test mobile/system/integration/network-kernel.test.mjs
-          node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" /usr/share/keyrings/debian-archive-keyring.gpg "$root/output"
+          node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" "$REA_DEBIAN_KEYRING" "$root/output"
       - name: Preserve evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -73,6 +83,7 @@ jobs:
           path: |
             ${{ runner.temp }}/rea-bootstrap-tool/tool-provenance.txt
             ${{ runner.temp }}/rea-bootstrap-tool/help.txt
+            ${{ runner.temp }}/rea-bootstrap-tool/keyring-verification.log
             ${{ runner.temp }}/rea-network/input.json
             ${{ runner.temp }}/rea-network/output/**/pipeline-report.json
             ${{ runner.temp }}/rea-network/output/**/network-report.json
