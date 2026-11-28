@@ -34,3 +34,6 @@ See AUDIT.md for baseline findings.
 The [persistent ARM64 development target](PERSISTENT.md) documents the separate
 source-built QEMU system with a Debian ext4 root disk. The
 [BusyBox diagnostic boot](VIRTUAL-BOOT.md) has its own build and verification path.
+
+The [native Rust system-service API](SERVICE-API.md) and its
+[threat model](SERVICE-THREAT-MODEL.md) cover the v0.3 daemon, CLI and permissions.

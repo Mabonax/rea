@@ -1,0 +1,153 @@
+#!/bin/sh
+set -efu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+step=init
+trap 'code=$?; if [ "$code" -ne 0 ]; then printf "REA_PHASE17_FAILED %s\n" "$step" > /dev/ttyAMA0; systemctl --no-block poweroff; fi' EXIT
+
+app() { runuser -u rea -- /usr/local/bin/rea-mobile --json "$@"; }
+admin() { runuser -u rea-admin -- /usr/local/bin/rea-mobile --json "$@"; }
+emit() { printf '%s\n' "$*" > /dev/ttyAMA0; }
+reject() {
+    rejection_pattern=$1
+    shift
+    if "$@" > /run/rea-phase17-rejection.log 2>&1; then return 1; fi
+    grep -qiE "$rejection_pattern" /run/rea-phase17-rejection.log
+}
+config=/var/lib/rea-core/config.json
+expected_file=/var/lib/rea/acceptance/phase17.expected
+bus=org.realinux.Mobile1
+path=/org/realinux/Mobile1
+interface=org.realinux.Mobile1.Core
+
+step=identity
+[ "$(cat /proc/1/comm)" = systemd ]
+[ "$(uname -m)" = aarch64 ]
+[ "$(uname -r)" = 6.12.0 ]
+[ "$(findmnt -n -o SOURCE,FSTYPE /)" = '/dev/vda ext4' ]
+pid=$(systemctl show -p MainPID --value rea-core.service)
+[ "$pid" -gt 0 ]
+[ "$(awk '/^Uid:/{print $2}' "/proc/$pid/status")" = "$(id -u rea-core)" ]
+grep -Eq '^NoNewPrivs:[[:space:]]+1$' "/proc/$pid/status"
+grep -Eq '^Seccomp:[[:space:]]+2$' "/proc/$pid/status"
+grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$pid/status"
+[ "$(stat -c '%U:%a' /var/lib/rea-core)" = 'rea-core:700' ]
+
+step=api
+info=$(app system info)
+memory=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+capacity=$(stat -f -c '%S %b' / | awk '{printf "%.0f", $1*$2}')
+printf '%s\n' "$info" | grep -Fq '"architecture":"aarch64"'
+printf '%s\n' "$info" | grep -Fq '"kernel":"6.12.0"'
+printf '%s\n' "$info" | grep -Fq '"os":"REA Linux Mobile 0.3 (Debian 13 base)"'
+printf '%s\n' "$info" | grep -Fq "\"memory_total_kib\":$memory"
+printf '%s\n' "$info" | grep -Fq "\"root_capacity_bytes\":$capacity"
+app system health | grep -Fq '"status":"ready"'
+app system version | grep -Fq '"version":"0.3.0"'
+app service list | grep -Fq '"journal-audit"'
+app audit status | grep -Fq '"sink":"journald"'
+app config get schema.version | grep -Fq '"value":"1"'
+emit REA_PHASE17_SERVICE_OK
+
+step=phase
+case " $(cat /proc/cmdline) " in
+  *" rea.stage=read "*)
+    label=$(cat "$expected_file")
+    app config get system.label | grep -Fq "\"value\":\"$label\""
+    rm "$expected_file"
+    step=shutdown
+    systemctl stop rea-core.service
+    step=bus-name-ownership
+    if runuser -u rea -- busctl --system call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus RequestName su "$bus" 4 > /run/rea-phase17-name.log 2>&1; then
+        cat /run/rea-phase17-name.log > /dev/ttyAMA0
+        exit 1
+    fi
+    cat /run/rea-phase17-name.log > /dev/ttyAMA0
+    grep -qiE 'AccessDenied|not allowed|rejected|denied|permission' /run/rea-phase17-name.log
+    journalctl --sync
+    journalctl -b -u rea-core.service -o cat --no-pager | grep -F '"event_id":"service.stopped"' > /dev/ttyAMA0
+    emit REA_PHASE17_PERSISTED_AND_STOPPED
+    systemctl --no-block poweroff
+    exit 0
+    ;;
+  *" rea.stage=write "*) ;;
+  *) exit 1 ;;
+esac
+
+step=permissions
+systemd-analyze security --no-pager rea-core.service | tail -n 2 > /dev/ttyAMA0
+app config get system.label | grep -Fq '"value":"REA Linux Mobile"'
+admin config set system.label authorised
+before=$(sha256sum "$config")
+step=permission-1
+reject AccessDenied app config set system.label unauthorised
+step=permission-2
+reject AccessDenied runuser -u rea -- env "REA_ADMIN_UID=$(id -u rea-admin)" /usr/local/bin/rea-mobile config set system.label spoofed
+step=permission-3
+reject 'InvalidArgs|signature' runuser -u rea-admin -- busctl --system call "$bus" "$path" "$interface" SetConfig ssu system.label spoof "$(id -u rea-admin)"
+step=permission-5
+reject NotSupported admin config set ../config.json blocked
+step=permission-6
+reject AccessDenied admin config set schema.version 2
+secret=REA_PHASE17_REJECTED_SENTINEL
+long=$(awk -v word="$secret" 'BEGIN {for (i=0;i<30;i++) printf "%s", word}')
+step=permission-7
+reject InvalidArgs admin config set system.label "$long"
+[ "$before" = "$(sha256sum "$config")" ]
+
+step=corrupt-state
+cp -p "$config" /run/rea-phase17-known-good
+rm "$config"
+printf 'test-target\n' > /run/rea-phase17-link-target
+ln -s /run/rea-phase17-link-target "$config"
+reject IOError admin config set system.label unsafe
+[ "$(cat /run/rea-phase17-link-target)" = test-target ]
+[ -L "$config" ]
+rm "$config"
+printf '{"schema_version":99,"label":"corruption"}\n' > "$config"
+chown rea-core:rea-core "$config"
+chmod 0600 "$config"
+bad=$(sha256sum "$config")
+app system health | grep -Fq '"status":"degraded"'
+reject IOError admin config set system.label blocked
+[ "$bad" = "$(sha256sum "$config")" ]
+mv /run/rea-phase17-known-good "$config"
+[ "$before" = "$(sha256sum "$config")" ]
+
+step=concurrent
+admin config set system.label concurrent-a >/run/rea-phase17-a.log &
+a=$!
+admin config set system.label concurrent-b >/run/rea-phase17-b.log &
+b=$!
+wait "$a"
+wait "$b"
+app config get system.label | grep -Eq '"value":"concurrent-[ab]"'
+
+step=restart
+systemctl kill --kill-whom=main --signal=KILL rea-core.service
+attempt=0
+while [ "$attempt" -lt 25 ]; do
+    new=$(systemctl show -p MainPID --value rea-core.service)
+    if [ "$new" != "$pid" ] && [ "$new" -gt 0 ] && app system health >/dev/null 2>&1; then break; fi
+    attempt=$((attempt + 1))
+    sleep 1
+done
+[ "$attempt" -lt 25 ]
+app config get system.label | grep -Eq '"value":"concurrent-[ab]"'
+
+step=audit
+journalctl --sync
+journalctl -b -u rea-core.service -o cat --no-pager > /run/rea-phase17-journal.log
+for event in service.started authorization.allowed authorization.rejected config.updated config.failed health.degraded; do
+    grep -Fq "\"event_id\":\"$event\"" /run/rea-phase17-journal.log
+done
+if grep -Fq "$secret" /run/rea-phase17-journal.log; then exit 1; fi
+sed -n '/^{"component":"rea-core","event_id":/p' /run/rea-phase17-journal.log | head -40 > /dev/ttyAMA0
+emit REA_PHASE17_SECURITY_OK
+
+step=persist
+label="phase17-$(cat /proc/sys/kernel/random/boot_id)"
+admin config set system.label "$label"
+printf '%s\n' "$label" > "$expected_file"
+sync
+emit REA_PHASE17_WRITTEN
+systemctl --no-block reboot

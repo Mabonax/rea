@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "REA configuration state v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "label"],
+  "properties": {
+    "schema_version": { "const": 1, "readOnly": true },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Public label. The daemon enforces a 128 UTF-8 byte limit and rejects control characters and surrounding whitespace."
+    }
+  }
+}

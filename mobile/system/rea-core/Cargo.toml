@@ -1,0 +1,16 @@
+[package]
+name = "rea-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+zbus.workspace = true
+rea-common = { path = "../rea-common" }
+rea-config = { path = "../rea-config" }
+rea-policy = { path = "../rea-policy" }
+rea-audit = { path = "../rea-audit" }
+signal-hook = "=0.3.18"
+zruntime.workspace = true

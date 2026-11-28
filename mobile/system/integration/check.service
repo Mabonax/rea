@@ -1,0 +1,16 @@
+[Unit]
+Description=REA v0.3 ARM64 development acceptance
+Wants=rea-core.service
+After=rea-core.service systemd-journald.service
+ConditionKernelCommandLine=rea.phase17=1
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C
+ExecStart=/usr/local/libexec/rea-phase17-check
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=90s
+
+[Install]
+WantedBy=multi-user.target

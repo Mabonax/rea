@@ -1,0 +1,15 @@
+[package]
+name = "rea-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+zruntime.workspace = true
+rea-client = { path = "../rea-client" }
+
+[[bin]]
+name = "rea-mobile"
+path = "src/main.rs"
