@@ -29,3 +29,5 @@ mod tests {
         assert!(!permits(Action::Internal, Some(1000), 1000));
     }
 }
+
+pub mod enrollment;

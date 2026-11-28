@@ -11,7 +11,10 @@ reject() {
     rejection_pattern=$1
     shift
     if "$@" > /run/rea-phase17-rejection.log 2>&1; then return 1; fi
-    grep -qiE "$rejection_pattern" /run/rea-phase17-rejection.log
+    if ! grep -qiE "$rejection_pattern" /run/rea-phase17-rejection.log; then
+        case "$step" in application-*) cat /run/rea-phase17-rejection.log > /dev/ttyAMA0 ;; esac
+        return 1
+    fi
 }
 config=/var/lib/rea-core/config.json
 expected_file=/var/lib/rea/acceptance/phase17.expected
@@ -54,6 +57,11 @@ case " $(cat /proc/cmdline) " in
     label=$(cat "$expected_file")
     app config get system.label | grep -Fq "\"value\":\"$label\""
     rm "$expected_file"
+    step=application-persistence
+    runuser -u rea-app-reader -- rea-mobile --json app status | grep -Fq '"id":"reader"'
+    reject AccessDenied runuser -u rea-app-other -- rea-mobile app status
+    admin app list | grep -Fq '"status_read":false'
+    emit REA_APP_PERMISSIONS_PERSISTED
     step=shutdown
     systemctl stop rea-core.service
     step=bus-name-ownership
@@ -143,6 +151,43 @@ done
 if grep -Fq "$secret" /run/rea-phase17-journal.log; then exit 1; fi
 sed -n '/^{"component":"rea-core","event_id":/p' /run/rea-phase17-journal.log | head -40 > /dev/ttyAMA0
 emit REA_PHASE17_SECURITY_OK
+
+step=application-enrollment
+reject AccessDenied app app list
+reject AccessDenied app app grant reader app.status.read
+if rea-enroll-app add ../escape; then exit 1; fi
+rea-enroll-app add reader
+rea-enroll-app add other
+step=application-duplicate
+enrollment_before=$(sha256sum /etc/rea-core/apps/reader)
+if rea-enroll-app add reader; then exit 1; fi
+[ "$enrollment_before" = "$(sha256sum /etc/rea-core/apps/reader)" ]
+step=application-default-deny
+reject AccessDenied runuser -u rea-app-reader -- rea-mobile app status
+step=application-action
+reject NotSupported admin app grant reader app.status.write
+step=application-grant-reader
+admin app grant reader app.status.read
+runuser -u rea-app-reader -- rea-mobile --json app status | grep -Fq '"id":"reader"'
+step=application-isolation
+reject AccessDenied runuser -u rea-app-other -- env REA_APP_ID=reader rea-mobile app status
+reject AccessDenied runuser -u rea-app-reader -- rea-mobile app grant other app.status.read
+step=application-grant-other
+admin app grant other app.status.read
+runuser -u rea-app-other -- rea-mobile --json app status | grep -Fq '"id":"other"'
+step=application-revoke
+admin app revoke other app.status.read
+reject AccessDenied runuser -u rea-app-other -- rea-mobile app status
+step=application-reenrollment
+rea-enroll-app remove reader
+reject AccessDenied runuser -u rea-app-reader -- rea-mobile app status
+rea-enroll-app add reader
+reject AccessDenied runuser -u rea-app-reader -- rea-mobile app status
+admin app grant reader app.status.read
+journalctl --sync
+journalctl -b -u rea-core.service -o cat --no-pager |
+  grep -E '"event_id":"permission\.(granted|revoked)"' > /dev/ttyAMA0
+emit REA_APP_PERMISSIONS_OK
 
 step=persist
 label="phase17-$(cat /proc/sys/kernel/random/boot_id)"

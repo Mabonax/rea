@@ -17,8 +17,17 @@ async fn run() -> Result<(), Box<dyn Error>> {
         ["service", "list"] => json!({"service":"rea-core","capabilities":client.capabilities().await?}),
         ["config", "get", key] => json!({"value":client.get(key).await?}),
         ["config", "set", key, value] => { client.set(key,value).await?; json!({"status":"updated"}) }
+        ["app", "list"] => {
+            let apps: Vec<_> = client.applications().await?.into_iter().map(|(id,uid,allowed)| json!({"id":id,"uid":uid,"status_read":allowed})).collect();
+            json!({"applications":apps})
+        }
+        ["app", "status"] => json!({"id":client.app_status().await?}),
+        ["app", operation @ ("grant" | "revoke"), id, action] => {
+            client.set_permission(id, action, *operation == "grant").await?;
+            json!({"status":"updated"})
+        }
         ["audit", "status"] => { let (enabled,sink)=client.audit().await?; json!({"enabled":enabled,"sink":sink}) }
-        _ => return Err("usage: rea-mobile [--json] system info|health|version; service list|status; config get KEY|set KEY VALUE; audit status".into()),
+        _ => return Err("usage: rea-mobile [--json] system info|health|version; service list|status; config get KEY|set KEY VALUE; audit status; app list|status|grant ID ACTION|revoke ID ACTION".into()),
     };
     if machine {
         println!("{}", serde_json::to_string(&result)?);

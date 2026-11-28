@@ -7,6 +7,8 @@ pub enum Event {
     Updated,
     StateError,
     HealthDegraded,
+    PermissionGranted,
+    PermissionRevoked,
 }
 
 pub fn record(event: Event) {
@@ -18,6 +20,8 @@ pub fn record(event: Event) {
         Event::Updated => "config.updated",
         Event::StateError => "config.failed",
         Event::HealthDegraded => "health.degraded",
+        Event::PermissionGranted => "permission.granted",
+        Event::PermissionRevoked => "permission.revoked",
     };
     eprintln!(
         "{}",

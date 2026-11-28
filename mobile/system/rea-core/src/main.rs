@@ -1,7 +1,11 @@
 use rea_audit::{Event, record};
 use rea_common::{BUS_NAME, Health, PATH, SystemInfo, VERSION};
 use rea_config::{Error as ConfigError, MAX_VALUE, Store};
-use rea_policy::{Action, permits};
+use rea_policy::{
+    Action,
+    enrollment::{ACTION, Enrollments, valid_id},
+    permits,
+};
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     iterator::Signals,
@@ -102,6 +106,32 @@ impl Core {
     }
 }
 
+async fn verified_uid(connection: &Connection, header: &Header<'_>) -> Option<u32> {
+    let sender = header.sender()?.to_owned();
+    let bus = fdo::DBusProxy::new(connection).await.ok()?;
+    bus.get_connection_unix_user(BusName::Unique(sender))
+        .await
+        .ok()
+}
+
+fn denied() -> fdo::Error {
+    record(Event::Rejected);
+    fdo::Error::AccessDenied("application permission denied".into())
+}
+
+impl Core {
+    fn enrollments(&self) -> fdo::Result<Enrollments> {
+        // SAFETY: geteuid has no pointer arguments.
+        Enrollments::load(Path::new("/etc/rea-core/apps"), self.admin_uid, unsafe {
+            libc::geteuid()
+        })
+        .map_err(|_| {
+            record(Event::StateError);
+            fdo::Error::IOError("application enrollment unavailable".into())
+        })
+    }
+}
+
 #[zbus::interface(name = "org.realinux.Mobile1.Core")]
 impl Core {
     fn get_system_info(&self) -> fdo::Result<SystemInfo> {
@@ -127,9 +157,15 @@ impl Core {
     }
 
     fn list_capabilities(&self) -> Vec<String> {
-        ["system-info", "config", "policy", "journal-audit"]
-            .map(str::to_owned)
-            .into()
+        [
+            "system-info",
+            "config",
+            "policy",
+            "journal-audit",
+            "application-permissions",
+        ]
+        .map(str::to_owned)
+        .into()
     }
 
     fn get_config(&self, key: &str) -> fdo::Result<String> {
@@ -149,17 +185,7 @@ impl Core {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
-        let uid = match header.sender() {
-            Some(sender) => fdo::DBusProxy::new(connection)
-                .await
-                .ok()
-                .map(|proxy| (proxy, BusName::Unique(sender.to_owned()))),
-            None => None,
-        };
-        let uid = match uid {
-            Some((proxy, name)) => proxy.get_connection_unix_user(name).await.ok(),
-            None => None,
-        };
+        let uid = verified_uid(connection, &header).await;
         if !permits(Action::Configure, uid, self.admin_uid) {
             record(Event::Rejected);
             return Err(fdo::Error::AccessDenied(
@@ -187,6 +213,97 @@ impl Core {
                 Err(map_error(error))
             }
         }
+    }
+
+    async fn list_applications(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<Vec<(String, u32, bool)>> {
+        if !permits(
+            Action::Configure,
+            verified_uid(connection, &header).await,
+            self.admin_uid,
+        ) {
+            return Err(denied());
+        }
+        let store = self.store()?;
+        self.enrollments()?
+            .apps()
+            .map(|app| {
+                Ok((
+                    app.id.clone(),
+                    app.uid,
+                    store.app_allowed(app).map_err(map_error)?,
+                ))
+            })
+            .collect()
+    }
+
+    async fn set_application_permission(
+        &self,
+        id: &str,
+        action: &str,
+        allowed: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        if !permits(
+            Action::Configure,
+            verified_uid(connection, &header).await,
+            self.admin_uid,
+        ) {
+            return Err(denied());
+        }
+        if !valid_id(id) || action.len() > 64 {
+            record(Event::Rejected);
+            return Err(fdo::Error::InvalidArgs(
+                "invalid application permission request".into(),
+            ));
+        }
+        if action != ACTION {
+            record(Event::Rejected);
+            return Err(fdo::Error::NotSupported(
+                "unsupported application action".into(),
+            ));
+        }
+        let mut store = self.store()?;
+        let enrollment = self.enrollments()?;
+        let app = enrollment.named(id).ok_or_else(|| {
+            record(Event::Rejected);
+            fdo::Error::InvalidArgs("application is not enrolled".into())
+        })?;
+        store
+            .set_app_allowed(app, allowed, |old| enrollment.named(&old.id) == Some(old))
+            .map_err(|error| {
+                record(Event::StateError);
+                map_error(error)
+            })?;
+        record(if allowed {
+            Event::PermissionGranted
+        } else {
+            Event::PermissionRevoked
+        });
+        Ok(())
+    }
+
+    async fn get_application_status(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
+        let uid = verified_uid(connection, &header).await.ok_or_else(denied)?;
+        let store = self.store()?;
+        let enrollment = self.enrollments()?;
+        let app = enrollment.for_uid(uid).ok_or_else(denied)?;
+        if !store.app_allowed(app).map_err(|error| {
+            record(Event::StateError);
+            map_error(error)
+        })? {
+            return Err(denied());
+        }
+        record(Event::Allowed);
+        Ok(app.id.clone())
     }
 
     fn get_audit_status(&self) -> (bool, String) {

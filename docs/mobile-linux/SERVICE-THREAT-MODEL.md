@@ -12,7 +12,7 @@ trust boundaries. The QEMU guest is a development target.
   resolve the sender UID through the bus and compare it to the administrator
   UID set by the root-owned installer. Unknown privileged actions are denied.
 - A compromised process under the administrator's UID inherits that UID's
-  authority. Per-application identities, interactive polkit authorization and
+  authority. Identity finer than a dedicated application UID, interactive polkit authorization and
   administrator credential lifecycle are future work. Root controls the guest
   and can replace the service, bus policy and journal.
 - The daemon has a dedicated account with no capabilities. Its writable

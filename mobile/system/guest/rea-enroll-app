@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+[ "$(id -u)" -eq 0 ]
+grep -Fxq 'ID=rea-mobile' /etc/os-release
+[ "$#" -eq 2 ] || { echo 'usage: rea-enroll-app add|remove ID' >&2; exit 2; }
+operation=$1 id=$2
+case "$id" in
+    [!a-z]*|*[!a-z0-9-]*|'') exit 2 ;;
+esac
+[ "${#id}" -le 20 ]
+base=/etc/rea-core
+account="rea-app-$id"
+record="$base/apps/$id"
+umask 077
+exec 9>"$base/enrollment.lock"
+flock -x 9
+case "$operation" in
+    add)
+        if [ -e "$record" ] || [ -L "$record" ]; then
+            echo "application already enrolled" >&2
+            exit 1
+        fi
+        [ "$(find "$base/apps" -mindepth 1 -maxdepth 1 | wc -l)" -lt 32 ]
+        if ! getent passwd "$account" >/dev/null; then
+            useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
+        fi
+        [ "$(getent passwd "$account" | cut -d : -f 6,7)" = '/nonexistent:/usr/sbin/nologin' ]
+        [ "$(id -Gn "$account")" = "$account" ]
+        LC_ALL=C passwd -S "$account" | grep -Eq '^[^ ]+ L '
+        uid=$(id -u "$account")
+        [ "$uid" -ne 0 ]
+        [ "$(getent passwd | awk -F: -v uid="$uid" '$3 == uid {count++} END {print count+0}')" -eq 1 ]
+        generation=$(tr -d -- '-\n' </proc/sys/kernel/random/uuid)
+        tmp=$(mktemp "$base/enrollment.XXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '%s %s\n' "$uid" "$generation" > "$tmp"
+        chmod 0644 "$tmp"
+        mv -T -- "$tmp" "$record"
+        ;;
+    remove)
+        if [ ! -f "$record" ] || [ -L "$record" ]; then
+            echo "no regular enrollment record" >&2
+            exit 1
+        fi
+        rm -- "$record"
+        # Keep the locked account and UID reserved. Re-enrollment gets a fresh generation.
+        ;;
+    *) exit 2 ;;
+esac

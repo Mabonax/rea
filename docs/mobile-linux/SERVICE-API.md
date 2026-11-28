@@ -119,6 +119,7 @@ These channels are design boundaries and are absent from capability discovery.
 | Messages | Message queue and delivery state tied to Identity and Connect, using reviewed encryption libraries                    |
 | Talk     | Call signaling and audio permission boundaries tied to Identity, Connect and the future application permission broker |
 
-The next step is per-application enrollment and action-scoped authorization.
-It should include a verified caller model and an explicit privilege-separation
-review before enabling a new privileged subsystem.
+A privilege-separation review and trusted application launcher should precede
+the first privileged subsystem.
+
+See [application enrollment and grants](APPLICATION-PERMISSIONS.md) for the Phase 18 API extension.

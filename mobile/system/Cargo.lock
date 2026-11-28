@@ -233,6 +233,7 @@ name = "rea-config"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "rea-policy",
  "serde",
  "serde_json",
 ]
@@ -254,6 +255,10 @@ dependencies = [
 [[package]]
 name = "rea-policy"
 version = "0.3.0"
+dependencies = [
+ "libc",
+ "serde",
+]
 
 [[package]]
 name = "rustix"

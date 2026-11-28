@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use rea_policy::enrollment::{App, MAX_APPS};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -27,6 +28,12 @@ pub enum Error {
 struct State {
     schema_version: u32,
     label: String,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Grants {
+    allowed: Vec<App>,
 }
 
 pub struct Store {
@@ -81,18 +88,8 @@ impl Store {
             directory: directory.into(),
             _lock: lock,
         };
-        let stale = store.directory.join("config.next");
-        match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&stale)
-        {
-            Ok(file) => {
-                check_file(&file)?;
-                fs::remove_file(stale)?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        for name in ["config.next", "grants.next"] {
+            store.remove_interrupted(name)?;
         }
         if let Ok(Some(state)) = store.load()
             && state.schema_version == 0
@@ -105,11 +102,28 @@ impl Store {
         Ok(store)
     }
 
-    fn load(&self) -> io::Result<Option<State>> {
+    fn remove_interrupted(&self, name: &str) -> io::Result<()> {
+        let stale = self.directory.join(name);
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&stale)
+        {
+            Ok(file) => {
+                check_file(&file)?;
+                fs::remove_file(stale)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn read_record<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.directory.join("config.json"))
+            .open(self.directory.join(name))
         {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -121,7 +135,13 @@ impl Store {
         if bytes.len() as u64 > MAX_FILE {
             return Err(io::Error::other("config too large"));
         }
-        let result: State = serde_json::from_slice(&bytes)?;
+        Ok(Some(serde_json::from_slice(&bytes)?))
+    }
+
+    fn load(&self) -> io::Result<Option<State>> {
+        let Some(result): Option<State> = self.read_record("config.json")? else {
+            return Ok(None);
+        };
         if result.schema_version > 1 || !valid_label(&result.label) {
             return Err(io::Error::other("unsupported config schema or value"));
         }
@@ -129,23 +149,70 @@ impl Store {
     }
 
     fn save(&self, state: &State) -> io::Result<()> {
-        let temporary = self.directory.join("config.next");
+        self.write_record("config.json", "config.next", state)
+    }
+
+    fn write_record<T: Serialize>(&self, name: &str, next: &str, state: &T) -> io::Result<()> {
+        let temporary = self.directory.join(next);
+        let mut data = serde_json::to_vec(state)?;
+        data.push(b'\n');
+        if data.len() as u64 > MAX_FILE {
+            return Err(io::Error::other("state too large"));
+        }
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&temporary)?;
         let result = (|| {
-            serde_json::to_writer(&mut file, state)?;
-            file.write_all(b"\n")?;
+            file.write_all(&data)?;
             file.sync_all()?;
-            fs::rename(&temporary, self.directory.join("config.json"))?;
+            fs::rename(&temporary, self.directory.join(name))?;
             File::open(&self.directory)?.sync_all()
         })();
         if result.is_err() {
             let _ = fs::remove_file(temporary);
         }
         result
+    }
+
+    fn grants(&self) -> Result<Grants, Error> {
+        let grants: Grants = self
+            .read_record("grants.json")
+            .map_err(|_| Error::Unavailable)?
+            .unwrap_or_default();
+        if grants.allowed.len() > MAX_APPS
+            || grants.allowed.iter().any(|app| !app.valid())
+            || !grants
+                .allowed
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(grants)
+    }
+
+    pub fn app_allowed(&self, app: &App) -> Result<bool, Error> {
+        Ok(self.grants()?.allowed.contains(app))
+    }
+
+    pub fn set_app_allowed(
+        &mut self,
+        app: &App,
+        allowed: bool,
+        current: impl Fn(&App) -> bool,
+    ) -> Result<(), Error> {
+        let mut grants = self.grants()?;
+        grants
+            .allowed
+            .retain(|grant| grant.id != app.id && current(grant));
+        if allowed {
+            grants.allowed.push(app.clone());
+        }
+        grants.allowed.sort();
+        self.write_record("grants.json", "grants.next", &grants)
+            .map_err(|_| Error::Unavailable)
     }
 
     pub fn healthy(&self) -> bool {
@@ -229,6 +296,43 @@ mod tests {
         store.set(KEY, "new").unwrap();
         drop(store);
         assert_eq!(Store::open(&dir).unwrap().get(KEY).unwrap(), "new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grants_are_revocable_and_do_not_follow_a_reenrollment() {
+        let dir = temp();
+        let original = App {
+            id: "reader".into(),
+            uid: 901,
+            generation: "a".repeat(32),
+        };
+        let replacement = App {
+            generation: "b".repeat(32),
+            ..original.clone()
+        };
+        let mut store = Store::open(&dir).unwrap();
+        assert!(!store.app_allowed(&original).unwrap());
+        store.set_app_allowed(&original, true, |_| true).unwrap();
+        drop(store);
+        let mut store = Store::open(&dir).unwrap();
+        assert!(store.app_allowed(&original).unwrap());
+        assert!(!store.app_allowed(&replacement).unwrap());
+        store
+            .set_app_allowed(&replacement, false, |_| true)
+            .unwrap();
+        assert!(!store.app_allowed(&original).unwrap());
+        assert!(!store.app_allowed(&replacement).unwrap());
+        let path = dir.join("grants.json");
+        fs::remove_file(&path).unwrap();
+        symlink("writer.lock", &path).unwrap();
+        assert_eq!(store.app_allowed(&replacement), Err(Error::Unavailable));
+        assert_eq!(
+            store.set_app_allowed(&replacement, true, |_| true),
+            Err(Error::Unavailable)
+        );
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        drop(store);
         fs::remove_dir_all(dir).unwrap();
     }
 
