@@ -31,3 +31,5 @@ mod tests {
 }
 
 pub mod enrollment;
+
+pub mod network;
