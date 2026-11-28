@@ -55,12 +55,16 @@ async function boot(kernel, disk, logPath) {
     const data = Buffer.concat(chunks);
     await log.writeFile(data);
     const lines = data.toString().split(/\r?\n/u).slice(0, -1);
-    const marker = lines.indexOf("REA_NETWORK_FIXTURE_OK");
+    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK"];
+    const indexes = markers.map((marker) => lines.indexOf(marker));
+    const marker = indexes.at(-1);
+    const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));
     const poweroff = lines.findIndex((line) => line.endsWith("reboot: Power down"));
     return {
-      accepted: code === 0 && !failure && marker >= 0 && poweroff > marker &&
+      accepted: code === 0 && !failure && ordered && poweroff > marker &&
         !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)),
       exit_code: code, failure, marker_observed: marker >= 0,
+      observed_markers: markers.filter((_, i) => indexes[i] >= 0),
       graceful_poweroff_observed: poweroff > marker && marker >= 0,
     };
   } finally {

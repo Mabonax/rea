@@ -11,6 +11,7 @@ for tool in ip nft flock timeout python3; do command -v "$tool" >/dev/null; done
 umask 077
 exec 9>/run/rea-network-fixture.lock
 flock -n 9
+rm -f /run/rea-network-probe-ready /run/rea-network-probe-revoked
 # Require the offline QEMU profile and no pre-existing named resources.
 [ "$(ip -o link show | wc -l)" -eq 1 ]
 [ -z "$(ip netns list)" ]
@@ -21,7 +22,9 @@ server=rea-fixture-server
 created_client=0
 created_server=0
 server_pid=
+probe_pid=
 cleanup() {
+    if [ -n "$probe_pid" ]; then kill "$probe_pid" 2>/dev/null || :; wait "$probe_pid" 2>/dev/null || :; fi
     if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || :; wait "$server_pid" 2>/dev/null || :; fi
     if [ "$created_client" -eq 1 ]; then ip netns del "$client" || :; fi
     if [ "$created_server" -eq 1 ]; then ip netns del "$server" || :; fi
@@ -73,7 +76,18 @@ ip -n "$server" link set rea-server up
 [ -z "$(ip -n "$server" route show default)" ]
 # Both ports really listen, so denial cannot be mistaken for a missing server.
 ip netns exec "$server" python3 -u -c '
-import selectors, socket
+import selectors, socket, threading
+def serve(conn):
+    with conn:
+        conn.settimeout(15)
+        try:
+            conn.sendall(b"rea-fixture")
+            while True:
+                data=conn.recv(64)
+                if not data: return
+                conn.sendall(data)
+        except (TimeoutError, ConnectionError):
+            pass
 sel=selectors.DefaultSelector()
 for port in (8443,8444):
     s=socket.socket()
@@ -84,9 +98,7 @@ print("REA_FIXTURE_LISTENING",flush=True)
 while True:
     for key,_ in sel.select():
         conn,_=key.fileobj.accept()
-        with conn:
-            conn.settimeout(1)
-            conn.sendall(b"rea-fixture")
+        threading.Thread(target=serve,args=(conn,),daemon=True).start()
 ' > /run/rea-network-fixture-server.log 2>&1 &
 server_pid=$!
 ready=0
@@ -106,10 +118,44 @@ try:
 except TimeoutError:
     pass
 '
-# Replace the output chain atomically; no established-flow exception survives.
+echo REA_NETWORK_ENDPOINT_OK
+# Keep a real established connection open across rule replacement.
+ip netns exec "$client" timeout 25 python3 -c '
+import socket, time
+from pathlib import Path
+with socket.create_connection(("10.77.20.2",8443),timeout=3) as s:
+    assert s.recv(64)==b"rea-fixture"
+    s.sendall(b"before")
+    assert s.recv(64)==b"before"
+    Path("/run/rea-network-probe-ready").touch()
+    for _ in range(100):
+        if Path("/run/rea-network-probe-revoked").exists(): break
+        time.sleep(.1)
+    else: raise AssertionError("revocation barrier missing")
+    s.settimeout(3)
+    s.sendall(b"after")
+    try:
+        data=s.recv(64)
+        raise AssertionError("unexpected established-flow response: "+repr(data))
+    except TimeoutError:
+        pass
+' &
+probe_pid=$!
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -f /run/rea-network-probe-ready ] || break
+    kill -0 "$probe_pid"
+    sleep 1
+done
+[ -f /run/rea-network-probe-ready ]
+# Replace both chains atomically; no established-flow exception survives.
 ip netns exec "$client" nft -f - <<'NFT'
 flush chain inet rea_fixture output
+flush chain inet rea_fixture input
 NFT
+touch /run/rea-network-probe-revoked
+wait "$probe_pid"
+probe_pid=
+echo REA_NETWORK_ESTABLISHED_REVOKED
 ip netns exec "$client" timeout 6 python3 -c '
 import socket
 try:
@@ -118,6 +164,7 @@ try:
 except TimeoutError:
     pass
 '
+echo REA_NETWORK_NEW_CONNECTION_REVOKED
 cleanup
 created_client=0
 created_server=0
