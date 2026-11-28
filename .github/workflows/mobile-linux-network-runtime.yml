@@ -27,6 +27,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross make bc bison flex libssl-dev libelf-dev qemu-system-arm debootstrap debian-archive-keyring fakeroot e2fsprogs kmod gpgv
+      - name: Prepare signed Debian bootstrap tool
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rea-bootstrap-tool"
+          mkdir -p "$root/lists/partial" "$root/packages"
+          printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main' > "$root/sources.list"
+          opts=(-o "Dir::Etc::sourcelist=$root/sources.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$root/lists")
+          sudo apt-get "${opts[@]}" update
+          cd "$root/packages"
+          apt-get "${opts[@]}" download debootstrap
+          test "$(find . -maxdepth 1 -name 'debootstrap_*.deb' | wc -l)" -eq 1
+          sha256sum ./*.deb > "$root/tool-provenance.txt"
+          dpkg-deb -f ./*.deb Package Version Architecture >> "$root/tool-provenance.txt"
+          dpkg-deb -x ./*.deb "$root/extracted"
+          export DEBOOTSTRAP_DIR="$root/extracted/usr/share/debootstrap"
+          tool="$root/extracted/usr/sbin/debootstrap"
+          "$tool" --help > "$root/help.txt" 2>&1
+          grep -F -- '--force-check-sig' "$root/help.txt"
+          test -f "$DEBOOTSTRAP_DIR/scripts/trixie"
+          printf 'REA_DEBOOTSTRAP=%s\nDEBOOTSTRAP_DIR=%s\n' "$tool" "$DEBOOTSTRAP_DIR" >> "$GITHUB_ENV"
       - name: Prepare pinned kernel source
         run: |
           set -euo pipefail
@@ -51,6 +71,8 @@ jobs:
         with:
           name: network-runtime-evidence
           path: |
+            ${{ runner.temp }}/rea-bootstrap-tool/tool-provenance.txt
+            ${{ runner.temp }}/rea-bootstrap-tool/help.txt
             ${{ runner.temp }}/rea-network/input.json
             ${{ runner.temp }}/rea-network/output/**/pipeline-report.json
             ${{ runner.temp }}/rea-network/output/**/network-report.json
