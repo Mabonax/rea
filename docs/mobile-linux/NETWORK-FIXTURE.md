@@ -16,9 +16,8 @@ is introduced. Both test processes are root-owned fixtures; they are not
 enrolled applications. The only pair of links exists inside two named
 namespaces, with no gateway or external interface. Default-drop rules are
 installed before links are enabled. The server listens on two ports; the
-client should reach 8443 and time out on 8444. The output chain is flushed
-to revoke the allowed endpoint and a new connection must time out.
-Existing-flow revocation is not tested yet. The script cleans up its own
+client should reach 8443 and time out on 8444. The fixture atomically replaces the client output policy and checks that
+traffic on an established connection stops and a new connection times out. The script cleans up its own
 namespaces and checks the root namespace remains offline.
 
 This is a test fixture, not a network permission backend. No application
