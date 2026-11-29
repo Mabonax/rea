@@ -33,3 +33,5 @@ mod tests {
 pub mod enrollment;
 
 pub mod network;
+
+pub mod network_lifecycle;
