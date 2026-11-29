@@ -1,6 +1,6 @@
 //! Network policy contracts only. No network access is enabled by this module.
 use crate::enrollment::App;
-use std::net::Ipv4Addr;
+use std::{fmt::Write as _, net::Ipv4Addr};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetworkAction {
@@ -42,6 +42,43 @@ impl NetworkGrant {
             && self.port == port
             && self.action == action
     }
+}
+
+/// Render a complete, default-deny fixture ruleset only after authorization.
+/// The caller must install this atomically in the dedicated namespace.
+/// No shell execution, namespace mutation or grant persistence occurs here.
+pub fn fixture_rules(
+    current: &App,
+    verified_uid: Option<u32>,
+    grant: Option<&NetworkGrant>,
+) -> String {
+    let mut input = String::new();
+    let mut output = String::new();
+    if let Some(g) = grant.filter(|g| {
+        g.permits(
+            current,
+            verified_uid,
+            g.destination,
+            g.port,
+            NetworkAction::ConnectTcp,
+        )
+    }) {
+        writeln!(
+            input,
+            "        ip saddr {} tcp sport {} ct state established accept",
+            g.destination, g.port
+        )
+        .expect("writing to String cannot fail");
+        writeln!(
+            output,
+            "        meta skuid {} ip daddr {} tcp dport {} ct state {{ new, established }} accept",
+            current.uid, g.destination, g.port
+        )
+        .expect("writing to String cannot fail");
+    }
+    format!(
+        "table inet rea_app {{\n    chain input {{\n        type filter hook input priority 0; policy drop;\n{input}    }}\n    chain output {{\n        type filter hook output priority 0; policy drop;\n{output}    }}\n    chain forward {{\n        type filter hook forward priority 0; policy drop;\n    }}\n}}\n"
+    )
 }
 
 #[cfg(test)]
@@ -106,5 +143,26 @@ mod tests {
         g.port = 8443;
         g.enrollment.uid = 0;
         assert!(!g.valid());
+    }
+
+    #[test]
+    fn rules_are_uid_bound_and_fail_closed() {
+        let g = grant();
+        let a = app();
+        let deny = fixture_rules(&a, Some(a.uid), None);
+        assert_eq!(deny.matches("policy drop;").count(), 3);
+        assert!(!deny.contains("accept"));
+        let allow = fixture_rules(&a, Some(a.uid), Some(&g));
+        assert!(allow.contains("meta skuid 901 ip daddr 10.77.20.2 tcp dport 8443"));
+        assert!(allow.contains("ip saddr 10.77.20.2 tcp sport 8443"));
+        assert_eq!(allow.matches("policy drop;").count(), 3);
+        assert_eq!(fixture_rules(&a, Some(902), Some(&g)), deny);
+        assert_eq!(fixture_rules(&a, None, Some(&g)), deny);
+        let mut replaced = a;
+        replaced.generation = "b".repeat(32);
+        assert_eq!(fixture_rules(&replaced, Some(901), Some(&g)), deny);
+        let mut invalid = g;
+        invalid.port = 0;
+        assert_eq!(fixture_rules(&replaced, Some(901), Some(&invalid)), deny);
     }
 }
