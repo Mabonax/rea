@@ -28,23 +28,24 @@ async function stage(disk, source, target) {
 // Strict, bounded serial evidence. Never treat arbitrary log text as counters.
 export function resourceEvidence(lines) {
   const evidence = {};
-  const expected = ["cpu", "pids", "memory"];
+  const expected = ["cpu", "pids", "memory", "io_write", "io_read"];
   for (const line of lines) {
     if (!line.startsWith("REA_RESOURCE_COUNTER")) continue;
-    const match = /^REA_RESOURCE_COUNTER (cpu|pids|memory) ([0-9]{1,16}) ([0-9]{1,16})$/u.exec(line);
+    const match = /^REA_RESOURCE_COUNTER (cpu|pids|memory|io_write|io_read) ([0-9]{1,16}) ([0-9]{1,16})$/u.exec(line);
     if (!match) return null;
     const [, name, first, last] = match;
     const before = Number(first), after = Number(last);
     if (name !== expected[Object.keys(evidence).length] ||
         !Number.isSafeInteger(before) || !Number.isSafeInteger(after) || after <= before)
       return null;
+    if (name.startsWith("io_") && after - before < 4194304) return null;
     evidence[name] = { before, after, delta: after - before };
   }
   return expected.every(name => Object.hasOwn(evidence, name)) ? evidence : null;
 }
 export function classifyNetworkBoot(serial, code, failure = null) {
     const lines = serial.split(/\r?\n/u).slice(0, -1);
-    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK", "REA_ENROLLED_PACKET_UID_OK", "REA_ENROLLED_SESSION_RUNNING", "REA_ENROLLED_FLOWS_REVOKED", "REA_ENROLLED_SESSION_REVOKED", "REA_ENROLLED_SESSION_FIXTURE_OK", "REA_ENROLLED_RECOVERY_OK", "REA_ENROLLED_OWNER_CRASH_RECOVERED", "REA_ENROLLED_JOURNAL_OK", "REA_ENROLLED_CGROUP_OK", "REA_ENROLLED_RESOURCE_LIMITS_OK", "REA_ENROLLED_CPU_THROTTLED", "REA_ENROLLED_PIDS_DENIED", "REA_ENROLLED_MEMORY_OOM_OK"];
+    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK", "REA_ENROLLED_PACKET_UID_OK", "REA_ENROLLED_SESSION_RUNNING", "REA_ENROLLED_FLOWS_REVOKED", "REA_ENROLLED_SESSION_REVOKED", "REA_ENROLLED_SESSION_FIXTURE_OK", "REA_ENROLLED_RECOVERY_OK", "REA_ENROLLED_OWNER_CRASH_RECOVERED", "REA_ENROLLED_JOURNAL_OK", "REA_ENROLLED_CGROUP_OK", "REA_ENROLLED_RESOURCE_LIMITS_OK", "REA_ENROLLED_CPU_THROTTLED", "REA_ENROLLED_PIDS_DENIED", "REA_ENROLLED_MEMORY_OOM_OK", "REA_ENROLLED_IO_ACCOUNTING_OK"];
     const indexes = markers.map((marker) => lines.indexOf(marker));
     const marker = indexes.at(-1);
     const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));

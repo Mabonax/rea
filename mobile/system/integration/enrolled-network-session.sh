@@ -31,11 +31,11 @@ mount -t cgroup2 none "$cgroot"
 cgbase="$cgroot/rea-fixture"
 mkdir "$cgbase"
 # Require the actual controllers rather than silently skipping limits.
-for controller in cpu memory pids; do
+for controller in cpu memory pids io; do
     grep -qw "$controller" "$cgroot/cgroup.controllers"
 done
-printf '+cpu +memory +pids\n' > "$cgroot/cgroup.subtree_control"
-printf '+cpu +memory +pids\n' > "$cgbase/cgroup.subtree_control"
+printf '+cpu +memory +pids +io\n' > "$cgroot/cgroup.subtree_control"
+printf '+cpu +memory +pids +io\n' > "$cgbase/cgroup.subtree_control"
 configure_group() {
     group_path="$cgbase/$1"
     mkdir "$group_path" || return 1
@@ -304,6 +304,50 @@ fi
 printf 'REA_RESOURCE_COUNTER memory %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_MEMORY_OOM_OK
+# Storage: resolve the actual root filesystem block device, never assume
+# a host device name. The disposable root disk is the only write target.
+device=$(findmnt -n -o MAJ:MIN --target /)
+printf '%s\n' "$device" | grep -Eq '^[0-9]+:[0-9]+$'
+[ -e "/sys/dev/block/$device" ]
+[ "$(findmnt -n -o FSTYPE --target /)" = ext4 ]
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+configure_group "$session"
+group_path="$cgbase/$session"
+printf '%s rbps=1048576 wbps=1048576\n' "$device" > "$group_path/io.max"
+awk -v dev="$device" '$1==dev { for(i=2;i<=NF;i++) {if($i=="rbps=1048576") r=1; if($i=="wbps=1048576") w=1} } END {exit !(r&&w)}' "$group_path/io.max"
+io_bytes() {
+    awk -v dev="$device" -v key="$2" '$1==dev {for(i=2;i<=NF;i++) {split($i,a,"="); if(a[1]==key) {print a[2]; found=1}}} END {if(!found) print 0}' "$1"
+}
+# O_DIRECT avoids counting only cached writes. Bound file size and duration.
+scratch=$(mktemp /rea-io-probe.XXXXXX)
+before=$(io_bytes "$group_path/io.stat" wbytes)
+if ! timeout -k 2 30 sh -c '
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
+    exec dd if=/dev/zero of="$2" bs=1M count=4 oflag=direct conv=fsync status=none
+' sh "$group_path" "$scratch"; then
+    rm -f -- "$scratch"
+    recover "$session" || :
+    exit 1
+fi
+after=$(io_bytes "$group_path/io.stat" wbytes)
+[ "$((after-before))" -ge 4194304 ] || { rm -f -- "$scratch"; recover "$session" || :; exit 1; }
+printf 'REA_RESOURCE_COUNTER io_write %s %s\n' "$before" "$after"
+before=$(io_bytes "$group_path/io.stat" rbytes)
+if ! timeout -k 2 30 sh -c '
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
+    exec dd if="$2" of=/dev/null bs=1M count=4 iflag=direct status=none
+' sh "$group_path" "$scratch"; then
+    rm -f -- "$scratch"
+    recover "$session" || :
+    exit 1
+fi
+after=$(io_bytes "$group_path/io.stat" rbytes)
+rm -f -- "$scratch"
+[ "$((after-before))" -ge 4194304 ] || { recover "$session" || :; exit 1; }
+printf 'REA_RESOURCE_COUNTER io_read %s %s\n' "$before" "$after"
+recover "$session"
+echo REA_ENROLLED_IO_ACCOUNTING_OK
 rmdir "$cgbase"
 umount "$cgroot"
 [ ! -e /etc/rea-core/network-grants/netreader ]

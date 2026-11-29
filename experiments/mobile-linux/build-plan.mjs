@@ -31,6 +31,8 @@ const networkTarget = "qemu-arm64-virt-network-fixture";
 export const networkRequirements = Object.freeze({
   CONFIG_FAIR_GROUP_SCHED: "y",
   CONFIG_CFS_BANDWIDTH: "y",
+  CONFIG_BLK_CGROUP: "y",
+  CONFIG_BLK_DEV_THROTTLING: "y",
   CONFIG_VETH: "y",
   CONFIG_NET_NS: "y",
   CONFIG_INET: "y",
