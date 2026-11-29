@@ -11,6 +11,9 @@ use std::{
     io,
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 fn lock(path: &Path) -> io::Result<std::fs::File> {
@@ -25,6 +28,64 @@ fn lock(path: &Path) -> io::Result<std::fs::File> {
         return Err(io::Error::last_os_error());
     }
     Ok(file)
+}
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn packet_test(reader: u32, other: u32) -> io::Result<()> {
+    let mut server = Server(
+        Command::new("/usr/sbin/ip")
+            .args(["netns", "exec", "rea-driver-server", "/usr/bin/python3", "-u", "-c",
+                "import socket\nwith socket.socket() as s:\n s.bind(('10.77.20.2',8443))\n s.listen(4)\n print('ready',flush=True)\n while True:\n  c,_=s.accept()\n  with c: c.sendall(b'rea-enrolled')"])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?,
+    );
+    let mut ready = false;
+    for _ in 0..30 {
+        if server.0.try_wait()?.is_some() {
+            return Err(io::Error::other("fixture server exited"));
+        }
+        let result = Command::new("/usr/bin/timeout")
+            .args(["3", "/usr/sbin/ip", "netns", "exec", "rea-driver-server",
+                "/usr/sbin/ss", "-H", "-ltn", "sport = :8443"])
+            .env_clear()
+            .output()?;
+        if result.status.success() && !result.stdout.is_empty() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !ready {
+        return Err(io::Error::other("fixture server not listening"));
+    }
+    for (uid, expectation) in [(reader, "allow"), (other, "deny")] {
+        let uid = uid.to_string();
+        let status = Command::new("/usr/bin/timeout")
+            .args(["-k", "2", "8", "/usr/sbin/ip", "netns", "exec",
+                "rea-driver-client", "/usr/bin/setpriv", "--reuid", &uid,
+                "--regid", &uid, "--clear-groups", "--bounding-set=-all",
+                "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
+                "/usr/bin/python3", "-c",
+                "import os,socket,sys\nassert os.getuid()==int(sys.argv[1]) and os.geteuid()==os.getuid() and not os.getgroups()\ntry:\n with socket.create_connection(('10.77.20.2',8443),timeout=2) as s:\n  assert sys.argv[2]=='allow' and s.recv(64)==b'rea-enrolled'\nexcept TimeoutError:\n assert sys.argv[2]=='deny'",
+                &uid, expectation])
+            .env_clear()
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("enrolled packet probe failed"));
+        }
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -68,6 +129,11 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("fixture session activation failed"));
     }
     println!("REA_ENROLLED_SESSION_RUNNING");
+    if let Err(error) = packet_test(app.uid, other.uid) {
+        let _ = supervisor.revoke();
+        return Err(error);
+    }
+    println!("REA_ENROLLED_PACKET_UID_OK");
     // Simulate a committed administrative revoke while holding the same lock.
     // Never invoke a second locking process from this transaction.
     if let Err(error) = fs::remove_file(base.join("network-grants/netreader")) {
