@@ -28,14 +28,21 @@ pub enum Outcome {
     },
 }
 
-pub struct Supervisor {
+pub struct Supervisor<B: Backend> {
+    backend: B,
     lifecycle: Lifecycle,
     emergency: Option<Outcome>,
 }
 
-impl Supervisor {
-    pub fn new(app: &App, verified_uid: Option<u32>, grant: &NetworkGrant) -> Option<Self> {
+impl<B: Backend> Supervisor<B> {
+    pub fn new(
+        backend: B,
+        app: &App,
+        verified_uid: Option<u32>,
+        grant: &NetworkGrant,
+    ) -> Option<Self> {
         Some(Self {
+            backend,
             lifecycle: Lifecycle::new(app, verified_uid, grant)?,
             emergency: None,
         })
@@ -43,7 +50,7 @@ impl Supervisor {
 
     /// Drives the finite transition sequence, rechecking authorization before
     /// each activation operation and before returning a running session.
-    pub fn reconcile<B: Backend>(&mut self, backend: &mut B) -> Outcome {
+    pub fn reconcile(&mut self) -> Outcome {
         if let Some(outcome) = self.emergency {
             return outcome;
         }
@@ -61,7 +68,7 @@ impl Supervisor {
             );
             let mut rules = None;
             if forward {
-                match backend.authorization() {
+                match self.backend.authorization() {
                     Ok((app, grant)) => {
                         if !self.lifecycle.revalidate(Some(&app), Some(&grant)) {
                             continue;
@@ -87,17 +94,10 @@ impl Supervisor {
                 State::Closed => return Outcome::Closed,
                 State::Quarantined => {
                     // Attempt both even if the first fails. Never claim closure.
-                    let link_isolated = backend.emergency_disconnect().is_ok();
-                    let process_stopped = backend.emergency_stop().is_ok();
-                    let outcome = Outcome::Quarantined {
-                        link_isolated,
-                        process_stopped,
-                    };
-                    self.emergency = Some(outcome);
-                    return outcome;
+                    return self.recover_quarantine().expect("quarantined session");
                 }
                 State::Pending(step) => {
-                    let success = backend.execute(step, rules.as_deref()).is_ok();
+                    let success = self.backend.execute(step, rules.as_deref()).is_ok();
                     self.lifecycle
                         .acknowledge(step, success)
                         .expect("matching pending step");
@@ -106,13 +106,34 @@ impl Supervisor {
         }
     }
 
-    pub fn revoke<B: Backend>(&mut self, backend: &mut B) -> Outcome {
+    /// Explicitly retry unverified emergency operations. Recovery never
+    /// reactivates the session or certifies that resources were removed.
+    pub fn recover_quarantine(&mut self) -> Option<Outcome> {
+        if self.lifecycle.state() != State::Quarantined {
+            return None;
+        }
+        let (link_isolated, process_stopped) = match self.emergency {
+            Some(Outcome::Quarantined {
+                link_isolated,
+                process_stopped,
+            }) => (link_isolated, process_stopped),
+            _ => (false, false),
+        };
+        let outcome = Outcome::Quarantined {
+            link_isolated: link_isolated || self.backend.emergency_disconnect().is_ok(),
+            process_stopped: process_stopped || self.backend.emergency_stop().is_ok(),
+        };
+        self.emergency = Some(outcome);
+        Some(outcome)
+    }
+
+    pub fn revoke(&mut self) -> Outcome {
         if self.lifecycle.state() == State::Running {
             self.lifecycle.revoke().expect("running session");
         } else if matches!(self.lifecycle.state(), State::Pending(_)) {
             self.lifecycle.revalidate(None, None);
         }
-        self.reconcile(backend)
+        self.reconcile()
     }
 }
 
@@ -128,6 +149,7 @@ mod tests {
         fail: Vec<Step>,
         emergency_calls: Vec<&'static str>,
         lose_after: Option<Step>,
+        disconnect_failures: usize,
     }
 
     impl Backend for Fake {
@@ -159,7 +181,12 @@ mod tests {
 
         fn emergency_disconnect(&mut self) -> Result<(), ()> {
             self.emergency_calls.push("disconnect");
-            Err(())
+            if self.disconnect_failures == 0 {
+                Ok(())
+            } else {
+                self.disconnect_failures -= 1;
+                Err(())
+            }
         }
 
         fn emergency_stop(&mut self) -> Result<(), ()> {
@@ -168,7 +195,7 @@ mod tests {
         }
     }
 
-    fn setup() -> (Supervisor, Fake) {
+    fn setup() -> Supervisor<Fake> {
         let grant = NetworkGrant {
             enrollment: App {
                 id: "reader".into(),
@@ -179,27 +206,25 @@ mod tests {
             port: 8443,
             action: NetworkAction::ConnectTcp,
         };
-        let supervisor = Supervisor::new(&grant.enrollment, Some(42001), &grant).unwrap();
-        (
-            supervisor,
-            Fake {
-                grant,
-                authorized: true,
-                calls: Vec::new(),
-                fail: Vec::new(),
-                emergency_calls: Vec::new(),
-                lose_after: None,
-            },
-        )
+        let fake = Fake {
+            grant: grant.clone(),
+            authorized: true,
+            calls: Vec::new(),
+            fail: Vec::new(),
+            emergency_calls: Vec::new(),
+            lose_after: None,
+            disconnect_failures: 1,
+        };
+        Supervisor::new(fake, &grant.enrollment, Some(42001), &grant).unwrap()
     }
 
     #[test]
     fn starts_and_revokes_in_order() {
-        let (mut s, mut b) = setup();
-        assert_eq!(s.reconcile(&mut b), Outcome::Running);
-        assert_eq!(s.revoke(&mut b), Outcome::Closed);
+        let mut s = setup();
+        assert_eq!(s.reconcile(), Outcome::Running);
+        assert_eq!(s.revoke(), Outcome::Closed);
         assert_eq!(
-            b.calls,
+            s.backend.calls,
             [
                 Step::PrepareDisconnected,
                 Step::InstallFirewall,
@@ -215,33 +240,60 @@ mod tests {
 
     #[test]
     fn authorization_loss_before_activation_prevents_link_enable() {
-        let (mut s, mut b) = setup();
-        b.lose_after = Some(Step::InstallFirewall);
-        assert_eq!(s.reconcile(&mut b), Outcome::Closed);
-        assert!(!b.calls.contains(&Step::EnableLink));
-        assert!(!b.calls.contains(&Step::LaunchUnprivileged));
+        let mut s = setup();
+        s.backend.lose_after = Some(Step::InstallFirewall);
+        assert_eq!(s.reconcile(), Outcome::Closed);
+        assert!(!s.backend.calls.contains(&Step::EnableLink));
+        assert!(!s.backend.calls.contains(&Step::LaunchUnprivileged));
     }
 
     #[test]
     fn emergency_attempts_both_paths_and_never_claims_closure() {
-        let (mut s, mut b) = setup();
-        b.fail = vec![Step::BlockTraffic, Step::DisableLink];
-        assert_eq!(s.reconcile(&mut b), Outcome::Running);
+        let mut s = setup();
+        s.backend.fail = vec![Step::BlockTraffic, Step::DisableLink];
+        assert_eq!(s.reconcile(), Outcome::Running);
         let expected = Outcome::Quarantined {
             link_isolated: false,
             process_stopped: true,
         };
-        assert_eq!(s.revoke(&mut b), expected);
-        assert_eq!(b.emergency_calls, ["disconnect", "stop"]);
-        assert_eq!(s.reconcile(&mut b), expected);
-        assert_eq!(b.emergency_calls.len(), 2);
+        assert_eq!(s.revoke(), expected);
+        assert_eq!(s.backend.emergency_calls, ["disconnect", "stop"]);
+        assert_eq!(s.reconcile(), expected);
+        assert_eq!(s.backend.emergency_calls.len(), 2);
+    }
+
+    #[test]
+    fn recovery_retries_unverified_disconnect_and_keeps_quarantine() {
+        let mut s = setup();
+        assert_eq!(s.recover_quarantine(), None);
+        s.backend.fail = vec![Step::DisableLink];
+        assert_eq!(s.reconcile(), Outcome::Running);
+        assert_eq!(
+            s.revoke(),
+            Outcome::Quarantined {
+                link_isolated: false,
+                process_stopped: true
+            }
+        );
+        let recovered = Outcome::Quarantined {
+            link_isolated: true,
+            process_stopped: true,
+        };
+        assert_eq!(s.recover_quarantine(), Some(recovered));
+        assert_eq!(
+            s.backend.emergency_calls,
+            ["disconnect", "stop", "disconnect"]
+        );
+        assert_eq!(s.reconcile(), recovered);
+        assert_eq!(s.recover_quarantine(), Some(recovered));
+        assert_eq!(s.backend.emergency_calls.len(), 3);
     }
 
     #[test]
     fn revoke_before_start_never_activates() {
-        let (mut s, mut b) = setup();
-        assert_eq!(s.revoke(&mut b), Outcome::Closed);
-        assert!(!b.calls.contains(&Step::PrepareDisconnected));
-        assert!(!b.calls.contains(&Step::EnableLink));
+        let mut s = setup();
+        assert_eq!(s.revoke(), Outcome::Closed);
+        assert!(!s.backend.calls.contains(&Step::PrepareDisconnected));
+        assert!(!s.backend.calls.contains(&Step::EnableLink));
     }
 }

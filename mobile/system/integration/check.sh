@@ -2,11 +2,13 @@
 set -efu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 step=init
-trap 'code=$?; if [ "$code" -ne 0 ]; then printf "REA_PHASE17_FAILED %s\n" "$step" > /dev/ttyAMA0; systemctl --no-block poweroff; fi' EXIT
+trap 'code=$?; if [ "$code" -ne 0 ]; then printf "\nREA_PHASE17_FAILED %s\n" "$step" > /dev/ttyAMA0; systemctl --no-block poweroff; fi' EXIT
 
 app() { runuser -u rea -- /usr/local/bin/rea-mobile --json "$@"; }
 admin() { runuser -u rea-admin -- /usr/local/bin/rea-mobile --json "$@"; }
-emit() { printf '%s\n' "$*" > /dev/ttyAMA0; }
+# Start every marker on a fresh serial line even if getty just wrote a prompt
+# or an ANSI probe without a trailing newline.
+emit() { printf '\n%s\n' "$*" > /dev/ttyAMA0; }
 reject() {
     rejection_pattern=$1
     shift
@@ -98,7 +100,12 @@ case " $(cat /proc/cmdline) " in
 esac
 
 step=permissions
-systemd-analyze security --no-pager rea-core.service | tail -n 2 > /dev/ttyAMA0
+# Keep the diagnostic command off the serial TTY. Getty can reset the
+# terminal while the command is running and invalidate an open serial FD.
+TERM=dumb SYSTEMD_COLORS=0 systemd-analyze security --no-pager rea-core.service \
+    > /run/rea-security-diagnostic.log 2>&1
+score=$(grep -F 'Overall exposure level' /run/rea-security-diagnostic.log)
+emit "$score"
 app config get system.label | grep -Fq '"value":"REA Linux Mobile"'
 admin config set system.label authorised
 before=$(sha256sum "$config")
@@ -225,6 +232,14 @@ PROGRAM
 chmod 0755 /run/rea-launcher-check/program
 ln -s program /run/rea-launcher-check/link
 if rea-appctl install reader /run/rea-launcher-check/link; then exit 1; fi
+ln /run/rea-launcher-check/program /run/rea-launcher-check/hardlink
+if rea-appctl install reader /run/rea-launcher-check/hardlink; then exit 1; fi
+rm /run/rea-launcher-check/hardlink
+install -d -m 0777 /run/rea-launcher-check/writable
+install -m 0755 /run/rea-launcher-check/program /run/rea-launcher-check/writable/program
+if rea-appctl install reader /run/rea-launcher-check/writable/program; then exit 1; fi
+install -m 0775 /run/rea-launcher-check/program /run/rea-launcher-check/unsafe-mode
+if rea-appctl install reader /run/rea-launcher-check/unsafe-mode; then exit 1; fi
 if runuser -u rea -- rea-appctl install reader /run/rea-launcher-check/program; then exit 1; fi
 if rea-appctl start reader; then exit 1; fi
 rea-appctl install reader /run/rea-launcher-check/program
@@ -241,6 +256,18 @@ grep -Eq '^Seccomp:[[:space:]]+2$' "/proc/$launcher_pid/status"
 grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$launcher_pid/status"
 [ "$(readlink "/proc/$launcher_pid/ns/net")" != "$(readlink /proc/1/ns/net)" ]
 [ "$(stat -c '%U:%a' /var/lib/rea-app-reader)" = 'rea-app-reader:700' ]
+step=launcher-hardening
+launcher=rea-app@reader.service
+for property in NoNewPrivileges ProtectHome PrivateTmp PrivateDevices PrivateNetwork \
+    ProtectKernelTunables ProtectKernelModules ProtectControlGroups RestrictSUIDSGID; do
+    [ "$(systemctl show -p "$property" --value "$launcher")" = yes ]
+done
+[ "$(systemctl show -p ProtectSystem --value "$launcher")" = strict ]
+[ "$(systemctl show -p CapabilityBoundingSet --value "$launcher")" = "" ]
+[ "$(systemctl show -p AmbientCapabilities --value "$launcher")" = "" ]
+[ "$(systemctl show -p RestrictAddressFamilies --value "$launcher")" = AF_UNIX ]
+[ "$(systemctl show -p MemoryMax --value "$launcher")" = 67108864 ]
+[ "$(systemctl show -p TasksMax --value "$launcher")" = 16 ]
 rea-appctl start other
 wait_for_result /var/lib/rea-app-other/result
 grep -Fxq denied /var/lib/rea-app-other/result
