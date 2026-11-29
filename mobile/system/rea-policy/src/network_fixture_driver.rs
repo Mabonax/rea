@@ -5,7 +5,9 @@ use crate::{enrollment::App, network::NetworkGrant};
 use std::{
     fs,
     io::{self, Write},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const CLIENT: &str = "rea-driver-client";
@@ -42,6 +44,8 @@ pub struct FixtureTransport {
     server: bool,
     linked: bool,
     secured: bool,
+    probe: Option<Child>,
+    identity: Option<App>,
 }
 
 impl FixtureTransport {
@@ -58,7 +62,14 @@ impl FixtureTransport {
         {
             return Err(io::Error::other("offline fixture guest required"));
         }
-        Ok(Self { client: false, server: false, linked: false, secured: false })
+        Ok(Self {
+            client: false,
+            server: false,
+            linked: false,
+            secured: false,
+            probe: None,
+            identity: None,
+        })
     }
 
     pub fn prepare(&mut self) -> io::Result<()> {
@@ -86,7 +97,10 @@ impl FixtureTransport {
 
     /// Install only compiler-generated rules, while disconnected.
     pub fn secure(&mut self, app: &App, grant: &NetworkGrant) -> io::Result<()> {
-        if !self.linked || self.secured || !grant.valid() || &grant.enrollment != app {
+        if !self.linked || self.secured || !grant.valid() || &grant.enrollment != app
+            || grant.destination.octets() != [10, 77, 20, 2]
+            || grant.port != 8443
+        {
             return Err(io::Error::other("invalid transport authorization"));
         }
         self.verify_down()?;
@@ -96,6 +110,19 @@ impl FixtureTransport {
         if table.matches("policy drop;").count() != 3 {
             return Err(io::Error::other("default deny not observed"));
         }
+        let server_rules = "table inet rea_fixture {\n chain input { type filter hook input priority 0; policy drop; ip saddr 10.77.20.1 tcp dport 8443 ct state { new, established } accept; }\n chain output { type filter hook output priority 0; policy drop; ip daddr 10.77.20.1 tcp sport 8443 ct state established accept; }\n chain forward { type filter hook forward priority 0; policy drop; }\n}\n";
+        run(
+            &["netns", "exec", SERVER, "/usr/sbin/nft", "-f", "-"],
+            Some(server_rules),
+        )?;
+        let server_table = run(
+            &["netns", "exec", SERVER, "/usr/sbin/nft", "list", "table", "inet", "rea_fixture"],
+            None,
+        )?;
+        if server_table.matches("policy drop;").count() != 3 {
+            return Err(io::Error::other("server default deny not observed"));
+        }
+        self.identity = Some(app.clone());
         self.secured = true;
         Ok(())
     }
@@ -114,6 +141,7 @@ impl FixtureTransport {
 
     pub fn disconnect(&mut self) -> io::Result<()> {
         self.secured = false;
+        self.identity = None;
         if self.linked {
             run(&["-n", CLIENT, "link", "set", "rea-client", "down"], None)?;
             self.verify_down()?;
@@ -121,15 +149,86 @@ impl FixtureTransport {
         Ok(())
     }
 
-    /// Caller must stop and reap all fixture processes before removing namespaces.
+    /// Start a fixed, non-forking test process, not arbitrary application code.
+    /// This is a fixture identity probe only; the production launcher is unchanged.
+    pub fn start_probe(&mut self, app: &App) -> io::Result<()> {
+        if !self.secured || self.probe.is_some() || self.identity.as_ref() != Some(app) {
+            return Err(io::Error::other("invalid probe state"));
+        }
+        let uid = app.uid.to_string();
+        let child = Command::new("/usr/sbin/ip")
+            .args(["netns", "exec", CLIENT, "/usr/bin/setpriv", "--reuid", &uid,
+                "--regid", &uid, "--clear-groups", "--bounding-set=-all",
+                "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
+                "/usr/bin/sleep", "60"])
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.probe = Some(child);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let child = self.probe.as_mut().expect("owned probe");
+        let pid = child.id();
+        while Instant::now() < deadline {
+            if child.try_wait()?.is_some() {
+                return Err(io::Error::other("probe exited during setup"));
+            }
+            if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
+                let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+                let ids = format!("{uid}\t{uid}\t{uid}\t{uid}");
+                let correct_namespace = fs::metadata(format!("/proc/{pid}/ns/net"))
+                    .and_then(|actual| fs::metadata(format!("/run/netns/{CLIENT}"))
+                        .map(|expected| {
+                            use std::os::unix::fs::MetadataExt;
+                            actual.ino() == expected.ino() && actual.dev() == expected.dev()
+                        }))
+                    .unwrap_or(false);
+                if field("Uid:") == Some(ids.as_str())
+                    && field("Gid:") == Some(ids.as_str())
+                    && field("Groups:") == Some("")
+                    && field("NoNewPrivs:") == Some("1")
+                    && ["CapEff:", "CapBnd:", "CapPrm:", "CapAmb:"].iter().all(|key|
+                        field(key).is_some_and(|value| !value.is_empty() && value.bytes().all(|b| b == b'0')))
+                    && correct_namespace
+                {
+                    return Ok(());
+                }
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        Err(io::Error::other("probe identity verification timed out"))
+    }
+
+    pub fn stop_probe(&mut self) -> io::Result<()> {
+        if let Some(child) = self.probe.as_mut() {
+            if child.try_wait()?.is_none() {
+                child.kill()?;
+                child.wait()?;
+            }
+            self.probe = None;
+        }
+        Ok(())
+    }
+
+    /// Caller must stop and reap any additional fixture processes before cleanup.
     pub fn cleanup(&mut self) -> io::Result<()> {
         self.disconnect()?;
+        self.stop_probe()?;
         if self.client {
+            if !run(&["netns", "pids", CLIENT], None)?.trim().is_empty() {
+                return Err(io::Error::other("client namespace still has processes"));
+            }
             run(&["netns", "del", CLIENT], None)?;
             self.client = false;
             self.linked = false;
         }
         if self.server {
+            if !run(&["netns", "pids", SERVER], None)?.trim().is_empty() {
+                return Err(io::Error::other("server namespace still has processes"));
+            }
             run(&["netns", "del", SERVER], None)?;
             self.server = false;
         }
