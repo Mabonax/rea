@@ -30,6 +30,24 @@ mount -t cgroup2 none "$cgroot"
 [ "$(stat -f -c %T "$cgroot")" = cgroup2fs ]
 cgbase="$cgroot/rea-fixture"
 mkdir "$cgbase"
+# Require the actual controllers rather than silently skipping limits.
+for controller in cpu memory pids; do
+    grep -qw "$controller" "$cgroot/cgroup.controllers"
+done
+printf '+cpu +memory +pids\n' > "$cgroot/cgroup.subtree_control"
+printf '+cpu +memory +pids\n' > "$cgbase/cgroup.subtree_control"
+configure_group() {
+    group_path="$cgbase/$1"
+    mkdir "$group_path" || return 1
+    printf '134217728\n' > "$group_path/memory.max" || return 1
+    printf '0\n' > "$group_path/memory.swap.max" || return 1
+    printf '50000 100000\n' > "$group_path/cpu.max" || return 1
+    printf '32\n' > "$group_path/pids.max" || return 1
+    [ "$(cat "$group_path/memory.max")" = 134217728 ] &&
+    [ "$(cat "$group_path/memory.swap.max")" = 0 ] &&
+    [ "$(cat "$group_path/cpu.max")" = '50000 100000' ] &&
+    [ "$(cat "$group_path/pids.max")" = 32 ]
+}
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 read -r app_uid generation extra < /etc/rea-core/apps/netreader
 [ -z "$extra" ]
@@ -105,10 +123,10 @@ recover() (
 # deliberately does not assume all descendants belong to its process group.
 session=$(cat /proc/sys/kernel/random/uuid)
 write_intent "$session"
-mkdir "$cgbase/$session"
+configure_group "$session"
 # Move the launcher itself before exec; all its descendants inherit membership.
 if timeout -k 5 90 sh -c '
-    printf "%s\n" "$" > "$1/cgroup.procs" || exit 1
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
     shift
     exec /rea-enrolled-network-session "$@"
 ' sh "$cgbase/$session" "$(id -u rea-admin)" "$(id -u rea-core)"; then
@@ -183,9 +201,9 @@ echo REA_ENROLLED_JOURNAL_OK
 # the journal-bound group. Recovery must kill the group and remove it.
 session=$(cat /proc/sys/kernel/random/uuid)
 write_intent "$session"
-mkdir "$cgbase/$session"
+configure_group "$session"
 sh -c '
-    printf "%s\n" "$" > "$1/cgroup.procs" || exit 1
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
     sleep 60 &
     wait
 ' sh "$cgbase/$session" &
@@ -202,6 +220,7 @@ if wait "$contained" 2>/dev/null; then exit 1; fi
 rmdir "$cgbase"
 umount "$cgroot"
 echo REA_ENROLLED_CGROUP_OK
+echo REA_ENROLLED_RESOURCE_LIMITS_OK
 [ ! -e /etc/rea-core/network-grants/netreader ]
 [ -z "$(ip netns list)" ]
 [ "$(ip -o link show | wc -l)" -eq 1 ]

@@ -29,6 +29,8 @@ const optional = Object.freeze({
 const persistentTarget = "qemu-arm64-virt-persistent";
 const networkTarget = "qemu-arm64-virt-network-fixture";
 export const networkRequirements = Object.freeze({
+  CONFIG_FAIR_GROUP_SCHED: "y",
+  CONFIG_CFS_BANDWIDTH: "y",
   CONFIG_VETH: "y",
   CONFIG_NET_NS: "y",
   CONFIG_INET: "y",
