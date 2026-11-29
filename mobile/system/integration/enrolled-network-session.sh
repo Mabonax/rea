@@ -23,6 +23,13 @@ umask 077
 journal_dir=/run/rea-network-owner
 mkdir -m 0700 "$journal_dir"
 journal="$journal_dir/session"
+# Only the disposable guest may mount and own this cgroup hierarchy.
+cgroot=/sys/fs/cgroup
+mkdir -p "$cgroot"
+mount -t cgroup2 none "$cgroot"
+[ "$(stat -f -c %T "$cgroot")" = cgroup2fs ]
+cgbase="$cgroot/rea-fixture"
+mkdir "$cgbase"
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 read -r app_uid generation extra < /etc/rea-core/apps/netreader
 [ -z "$extra" ]
@@ -35,20 +42,20 @@ write_intent() (
     [ -z "$(ip netns list)" ] || exit 1
     tmp=$(mktemp "$journal_dir/intent.XXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
-    printf 'v1 %s %s netreader %s %s rea-driver-client rea-driver-server\n' \
-        "$boot_id" "$1" "$app_uid" "$generation" > "$tmp"
+    printf 'v1 %s %s netreader %s %s rea-driver-client rea-driver-server rea-fixture/%s\n' \
+        "$boot_id" "$1" "$app_uid" "$generation" "$1" > "$tmp"
     mv -T -- "$tmp" "$journal"
 )
 verify_intent() {
     [ -f "$journal" ] && [ ! -L "$journal" ] || return 1
     [ "$(stat -c '%u:%a:%h' "$journal")" = '0:600:1' ] || return 1
     [ "$(wc -l < "$journal")" -eq 1 ] || return 1
-    read -r version boot session_id app uid gen client server extra < "$journal" || return 1
+    read -r version boot session_id app uid gen client server group extra < "$journal" || return 1
     [ "$version" = v1 ] && [ "$boot" = "$boot_id" ] &&
     [ "$session_id" = "$1" ] && [ "$app" = netreader ] &&
     [ "$uid" = "$app_uid" ] && [ "$gen" = "$generation" ] &&
     [ "$client" = rea-driver-client ] && [ "$server" = rea-driver-server ] &&
-    [ -z "$extra" ]
+    [ "$group" = "rea-fixture/$1" ] && [ -z "$extra" ]
 }
 recover() (
     exec 9>/run/rea-network-fixture.lock || exit 1
@@ -68,6 +75,18 @@ recover() (
             [ -z "$up" ] || exit 1
         fi
     done
+    # The journal binds an exact cgroup path, never an arbitrary PID list.
+    group="$cgbase/$1"
+    if [ -d "$group" ]; then
+        [ -f "$group/cgroup.kill" ] || exit 1
+        printf '1\n' > "$group/cgroup.kill" || exit 1
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if grep -Fxq 'populated 0' "$group/cgroup.events"; then break; fi
+            sleep 1
+        done
+        grep -Fxq 'populated 0' "$group/cgroup.events" || exit 1
+        rmdir "$group" || exit 1
+    fi
     for ns in rea-driver-client rea-driver-server; do
         listing=$(ip netns list) || exit 1
         if printf '%s\n' "$listing" | awk '{print $1}' | grep -Fxq "$ns"; then
@@ -86,7 +105,13 @@ recover() (
 # deliberately does not assume all descendants belong to its process group.
 session=$(cat /proc/sys/kernel/random/uuid)
 write_intent "$session"
-if timeout -k 5 90 /rea-enrolled-network-session "$(id -u rea-admin)" "$(id -u rea-core)"; then
+mkdir "$cgbase/$session"
+# Move the launcher itself before exec; all its descendants inherit membership.
+if timeout -k 5 90 sh -c '
+    printf "%s\n" "$" > "$1/cgroup.procs" || exit 1
+    shift
+    exec /rea-enrolled-network-session "$@"
+' sh "$cgbase/$session" "$(id -u rea-admin)" "$(id -u rea-core)"; then
     recover "$session"
 else
     # A failed test remains failed even if resources were recovered.
@@ -154,6 +179,29 @@ if recover wrong-session; then exit 1; fi
 recover "$session"
 [ ! -e "$journal" ]
 echo REA_ENROLLED_JOURNAL_OK
+# Independent containment test: a launcher and its child both occupy
+# the journal-bound group. Recovery must kill the group and remove it.
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+mkdir "$cgbase/$session"
+sh -c '
+    printf "%s\n" "$" > "$1/cgroup.procs" || exit 1
+    sleep 60 &
+    wait
+' sh "$cgbase/$session" &
+contained=$!
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    members=$(wc -l < "$cgbase/$session/cgroup.procs")
+    if [ "$members" -ge 2 ]; then break; fi
+    sleep 1
+done
+[ "$(wc -l < "$cgbase/$session/cgroup.procs")" -ge 2 ]
+recover "$session"
+if wait "$contained" 2>/dev/null; then exit 1; fi
+[ ! -e "$cgbase/$session" ]
+rmdir "$cgbase"
+umount "$cgroot"
+echo REA_ENROLLED_CGROUP_OK
 [ ! -e /etc/rea-core/network-grants/netreader ]
 [ -z "$(ip netns list)" ]
 [ "$(ip -o link show | wc -l)" -eq 1 ]
