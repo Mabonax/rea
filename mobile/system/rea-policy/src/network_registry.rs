@@ -1,7 +1,7 @@
 //! Read-only network grant registry. The trusted caller holds the enrollment
 //! lock across loading and use. No IPC, write authority or network activation.
 use crate::{
-    enrollment::{Enrollments, MAX_APPS, valid_id},
+    enrollment::{App, Enrollments, MAX_APPS, valid_id},
     network::{NetworkAction, NetworkGrant},
 };
 use std::{
@@ -87,6 +87,24 @@ impl NetworkRegistry {
             result.0.insert(id.clone(), parse(&id, &data)?);
         }
         Ok(result)
+    }
+
+    /// Reload the two trusted registries for a supervisor bound to one app.
+    /// The caller must hold the existing enrollment lock throughout the
+    /// operation. Paths are trusted configuration, not application input.
+    pub fn reload_authorization(
+        base: &Path,
+        id: &str,
+        verified_uid: Option<u32>,
+        admin_uid: u32,
+        daemon_uid: u32,
+    ) -> io::Result<(App, NetworkGrant)> {
+        let enrollments = Enrollments::load(&base.join("apps"), admin_uid, daemon_uid)?;
+        let registry = Self::load(&base.join("network-grants"))?;
+        let grant = registry
+            .authorization(&enrollments, id, verified_uid)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "network grant denied"))?;
+        Ok((grant.enrollment.clone(), grant))
     }
 
     /// Resolve exclusively against the current trusted enrollment snapshot.
