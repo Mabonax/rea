@@ -16,6 +16,7 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 sh /rea-network-fixture
 sh /rea-application-network-fixture
+sh /rea-enrolled-network-session.sh
 trap - EXIT
 sync
 mount -n -o remount,ro /

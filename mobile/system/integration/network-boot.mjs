@@ -27,7 +27,7 @@ async function stage(disk, source, target) {
 }
 export function classifyNetworkBoot(serial, code, failure = null) {
     const lines = serial.split(/\r?\n/u).slice(0, -1);
-    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK"];
+    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK", "REA_ENROLLED_SESSION_RUNNING", "REA_ENROLLED_SESSION_REVOKED", "REA_ENROLLED_SESSION_FIXTURE_OK"];
     const indexes = markers.map((marker) => lines.indexOf(marker));
     const marker = indexes.at(-1);
     const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));
@@ -49,7 +49,7 @@ async function boot(kernel, disk, logPath) {
         failure = reason;
         child.kill("SIGKILL");
       };
-      const timer = setTimeout(() => stop("QEMU timeout"), 180000);
+      const timer = setTimeout(() => stop("QEMU timeout"), 240000);
       const capture = (chunk) => {
         if (failure) return;
         bytes += chunk.length;
@@ -101,6 +101,18 @@ async function main() {
       report.rules_sha256[mode] = await hashFile(path, 16384);
       await stage(disk, path, "/rea-app-" + mode + ".nft");
     }
+    const session = join(rules, "enrolled_network_session");
+    await requireArtifact(session, 32*1024*1024);
+    const elf = await exec("aarch64-linux-gnu-readelf", ["-h", "-l", "-d", session]);
+    if (!/Machine:\s+AArch64/u.test(elf.stdout) || /INTERP|\(NEEDED\)/u.test(elf.stdout))
+      throw new Error("Expected static ARM64 session executable");
+    report.enrolled_session_sha256 = await hashFile(session, 32*1024*1024);
+    await stage(disk, session, "/rea-enrolled-network-session");
+    for (const [source, target] of [
+      ["./enrolled-network-session.sh", "/rea-enrolled-network-session.sh"],
+      ["../guest/rea-enroll-app", "/rea-enroll-app"],
+      ["../guest/rea-networkctl", "/rea-networkctl"],
+    ]) await stage(disk, asset(source), target);
     const log = join(work, "serial.log");
     report.boot = await boot(kernel, disk, log);
     report.serial_sha256 = await hashFile(log, maxLog);
@@ -110,7 +122,7 @@ async function main() {
     if (await hashFile(source, diskLimit) !== diskHash || await hashFile(kernel, kernelLimit) !== kernelHash)
       throw new Error("Protected artifact changed");
     report.status = "fixture_runtime_verified";
-    report.application_enforcement = "synthetic_uid_fixture_verified";
+    report.application_enforcement = "synthetic_uid_packets_and_enrolled_session_lifecycle_verified";
   } catch (err) {
     report.status = "failed";
     report.failure = err.message;

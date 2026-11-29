@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyNetworkBoot } from "./network-boot.mjs";
-const markers=["REA_NETWORK_ENDPOINT_OK","REA_NETWORK_ESTABLISHED_REVOKED","REA_NETWORK_NEW_CONNECTION_REVOKED","REA_NETWORK_FIXTURE_OK","REA_APP_NETWORK_UID_OK","REA_APP_NETWORK_STALE_OK","REA_APP_NETWORK_FIXTURE_OK"];
+const markers=["REA_NETWORK_ENDPOINT_OK","REA_NETWORK_ESTABLISHED_REVOKED","REA_NETWORK_NEW_CONNECTION_REVOKED","REA_NETWORK_FIXTURE_OK","REA_APP_NETWORK_UID_OK","REA_APP_NETWORK_STALE_OK","REA_APP_NETWORK_FIXTURE_OK", "REA_ENROLLED_SESSION_RUNNING", "REA_ENROLLED_SESSION_REVOKED", "REA_ENROLLED_SESSION_FIXTURE_OK"];
 const serial=[...markers,"[ 12.3] reboot: Power down",""].join("\n");
-test("requires both fixtures and clean shutdown",()=>{
+test("requires all three fixtures and clean shutdown",()=>{
  assert.equal(classifyNetworkBoot(serial,0).accepted,true);
  for(const marker of markers) assert.equal(classifyNetworkBoot(serial.replace(marker,"missing"),0).accepted,false);
  assert.equal(classifyNetworkBoot(serial,1).accepted,false);

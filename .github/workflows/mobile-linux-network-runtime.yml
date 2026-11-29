@@ -6,6 +6,10 @@ on:
       - ".github/workflows/mobile-linux-network-runtime.yml"
       - "mobile/system/integration/network-*"
       - "mobile/system/integration/application-network-*"
+      - "mobile/system/integration/enrolled-network-*"
+      - "mobile/system/guest/rea-enroll-app"
+      - "mobile/system/guest/rea-networkctl"
+      - "mobile/system/.cargo/config.toml"
       - "mobile/system/rea-policy/**"
       - "mobile/system/rea-config/**"
       - "mobile/system/Cargo.lock"
@@ -87,6 +91,9 @@ jobs:
       - name: Build isolated network guest and execute acceptance
         run: |
           root="$RUNNER_TEMP/rea-network"
+          sh -n mobile/system/integration/enrolled-network-session.sh
+          sh -n mobile/system/guest/rea-networkctl
+          sh -n mobile/system/guest/rea-enroll-app
           node --test mobile/system/integration/network-kernel.test.mjs mobile/system/integration/network-boot.test.mjs experiments/mobile-linux/persistent.test.mjs
           node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" "$REA_DEBIAN_KEYRING" "$root/output"
       - name: Preserve evidence
