@@ -20,6 +20,13 @@ async function main(){
  const save=()=>writeFile(join(work,"pipeline-report.json"),JSON.stringify(report,null,2)+"\n");
  await save();
  try{
+  const rules=join(work,"rules");await mkdir(rules);
+  const policyRoot=fileURLToPath(new URL("../",import.meta.url));
+  for(const mode of ["allow","stale"]){
+   const generated=await run("cargo",["run","--locked","--quiet","-p","rea-policy","--example","network_fixture_rules","--",mode,"42001"],{cwd:policyRoot,timeout:300000,maxBuffer:16384});
+   await writeFile(join(rules,mode+".nft"),generated.stdout,{flag:"wx",mode:0o600});
+  }
+  report.completed.push("application_rules_compiled");await save();
   const kernel=await executeKernelBuild(input,{approved:true,kernelSource:source,kernelArchive:archive,outputRoot:work});
   const image=join(kernel.work,kernel.manifest.artifacts.Image.path);
   const out=join(kernel.work,"out");
@@ -35,9 +42,9 @@ async function main(){
   if(await hashFile(join(guest,"Image"))!==kernel.manifest.artifacts.Image.sha256)throw new Error("Guest kernel copy mismatch");
   report.completed.push("guest_built");await save();
   const script=fileURLToPath(new URL("./network-boot.mjs",import.meta.url));
-  const result=await run(process.execPath,[script,"--execute",guest,work],{timeout:240000,maxBuffer:1024*1024});
+  const result=await run(process.execPath,[script,"--execute",guest,work,rules],{timeout:240000,maxBuffer:1024*1024});
   await writeFile(join(work,"network-runner.log"),result.stdout+result.stderr);
-  report.completed.push("network_fixture_passed");report.status="fixture_runtime_verified";
+  report.completed.push("network_fixture_passed","synthetic_uid_fixture_passed");report.status="fixture_runtime_verified";
  }catch(e){report.status="failed";report.failure=e.message;throw e;}finally{await save();}
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});

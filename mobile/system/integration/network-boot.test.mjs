@@ -1,0 +1,13 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { classifyNetworkBoot } from "./network-boot.mjs";
+const markers=["REA_NETWORK_ENDPOINT_OK","REA_NETWORK_ESTABLISHED_REVOKED","REA_NETWORK_NEW_CONNECTION_REVOKED","REA_NETWORK_FIXTURE_OK","REA_APP_NETWORK_UID_OK","REA_APP_NETWORK_STALE_OK","REA_APP_NETWORK_FIXTURE_OK"];
+const serial=[...markers,"[ 12.3] reboot: Power down",""].join("\n");
+test("requires both fixtures and clean shutdown",()=>{
+ assert.equal(classifyNetworkBoot(serial,0).accepted,true);
+ for(const marker of markers) assert.equal(classifyNetworkBoot(serial.replace(marker,"missing"),0).accepted,false);
+ assert.equal(classifyNetworkBoot(serial,1).accepted,false);
+ assert.equal(classifyNetworkBoot(serial,0,"timeout").accepted,false);
+ assert.equal(classifyNetworkBoot(serial+"REA_NETWORK_FAILED\n",0).accepted,false);
+ assert.equal(classifyNetworkBoot(serial.replace(markers[4],markers[5]).replace(markers[5]+"\n"+markers[5],markers[5]+"\n"+markers[4]),0).accepted,false);
+});

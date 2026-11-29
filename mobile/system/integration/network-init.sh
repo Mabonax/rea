@@ -15,6 +15,7 @@ mount -t sysfs sysfs /sys
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 sh /rea-network-fixture
+sh /rea-application-network-fixture
 trap - EXIT
 sync
 mount -n -o remount,ro /

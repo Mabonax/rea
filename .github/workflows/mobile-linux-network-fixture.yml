@@ -4,6 +4,7 @@ on:
     branches: ["codex/mobile-linux-foundation"]
     paths:
       - "mobile/system/integration/network-*"
+      - "mobile/system/integration/application-network-*"
       - ".github/workflows/mobile-linux-network-fixture.yml"
 permissions:
   contents: read
@@ -20,11 +21,16 @@ jobs:
       - run: |
           sh -n mobile/system/integration/network-fixture.sh
           sh -n mobile/system/integration/network-init.sh
+          sh -n mobile/system/integration/application-network-fixture.sh
           node --check mobile/system/integration/network-boot.mjs
-          node --test mobile/system/integration/network-kernel.test.mjs
+          node --test mobile/system/integration/network-kernel.test.mjs mobile/system/integration/network-boot.test.mjs
       - name: Refuse ordinary CI host
         run: |
           if sudo sh mobile/system/integration/network-fixture.sh; then
             echo "Fixture unexpectedly accepted host"
+            exit 1
+          fi
+          if sudo sh mobile/system/integration/application-network-fixture.sh; then
+            echo "Application fixture unexpectedly accepted host"
             exit 1
           fi

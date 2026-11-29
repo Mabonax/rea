@@ -25,6 +25,15 @@ async function stage(disk, source, target) {
     if (stderr.trim().split("\n").length !== 1) throw new Error(stderr.trim());
   }
 }
+export function classifyNetworkBoot(serial, code, failure = null) {
+    const lines = serial.split(/\r?\n/u).slice(0, -1);
+    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK"];
+    const indexes = markers.map((marker) => lines.indexOf(marker));
+    const marker = indexes.at(-1);
+    const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));
+    const poweroff = lines.findIndex((line) => line.endsWith("reboot: Power down"));
+    return { accepted: code === 0 && !failure && ordered && poweroff > marker && !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)), exit_code: code, failure, marker_observed: marker >= 0, observed_markers: markers.filter((_, i) => indexes[i] >= 0), graceful_poweroff_observed: poweroff > marker && marker >= 0 };
+}
 async function boot(kernel, disk, logPath) {
   const args = persistentQemuArguments({ kernel, disk, network: "off" });
   args[args.length - 1] += " init=/rea-network-init rea.network-fixture=1";
@@ -54,28 +63,16 @@ async function boot(kernel, disk, logPath) {
     });
     const data = Buffer.concat(chunks);
     await log.writeFile(data);
-    const lines = data.toString().split(/\r?\n/u).slice(0, -1);
-    const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK"];
-    const indexes = markers.map((marker) => lines.indexOf(marker));
-    const marker = indexes.at(-1);
-    const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));
-    const poweroff = lines.findIndex((line) => line.endsWith("reboot: Power down"));
-    return {
-      accepted: code === 0 && !failure && ordered && poweroff > marker &&
-        !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)),
-      exit_code: code, failure, marker_observed: marker >= 0,
-      observed_markers: markers.filter((_, i) => indexes[i] >= 0),
-      graceful_poweroff_observed: poweroff > marker && marker >= 0,
-    };
+    return classifyNetworkBoot(data.toString(), code, failure);
   } finally {
     await log.close();
   }
 }
 async function main() {
-  const [flag, baseline, output, ...extra] = process.argv.slice(2);
+  const [flag, baseline, output, rules, ...extra] = process.argv.slice(2);
   if (flag !== "--execute" || extra.length ||
-      ![baseline, output].every((p) => typeof p === "string" && isAbsolute(p)))
-    throw new Error("Usage: network-boot.mjs --execute PREPARED_PACKAGE OUTPUT_ROOT");
+      ![baseline, output, rules].every((p) => typeof p === "string" && isAbsolute(p)))
+    throw new Error("Usage: network-boot.mjs --execute PREPARED_PACKAGE OUTPUT_ROOT RULES_DIRECTORY");
   const kernel = join(baseline, "Image"), source = join(baseline, "rootfs.ext4");
   await requireArtifact(kernel, kernelLimit);
   await requireArtifact(source, diskLimit);
@@ -96,6 +93,14 @@ async function main() {
     if (await hashFile(disk, diskLimit) !== diskHash) throw new Error("Trial copy digest mismatch");
     await stage(disk, asset("./network-fixture.sh"), "/rea-network-fixture");
     await stage(disk, asset("./network-init.sh"), "/rea-network-init");
+    await stage(disk, asset("./application-network-fixture.sh"), "/rea-application-network-fixture");
+    report.rules_sha256 = {};
+    for (const mode of ["allow", "stale"]) {
+      const path = join(rules, mode + ".nft");
+      await requireArtifact(path, 16384);
+      report.rules_sha256[mode] = await hashFile(path, 16384);
+      await stage(disk, path, "/rea-app-" + mode + ".nft");
+    }
     const log = join(work, "serial.log");
     report.boot = await boot(kernel, disk, log);
     report.serial_sha256 = await hashFile(log, maxLog);
@@ -105,10 +110,13 @@ async function main() {
     if (await hashFile(source, diskLimit) !== diskHash || await hashFile(kernel, kernelLimit) !== kernelHash)
       throw new Error("Protected artifact changed");
     report.status = "fixture_runtime_verified";
+    report.application_enforcement = "synthetic_uid_fixture_verified";
   } catch (err) {
     report.status = "failed";
     report.failure = err.message;
     throw err;
   } finally { await save(); }
 }
-main().catch((err) => { console.error(err.message); process.exitCode = 1; });
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch((err) => { console.error(err.message); process.exitCode = 1; });
+}

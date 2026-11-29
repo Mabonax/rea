@@ -5,6 +5,11 @@ on:
     paths:
       - ".github/workflows/mobile-linux-network-runtime.yml"
       - "mobile/system/integration/network-*"
+      - "mobile/system/integration/application-network-*"
+      - "mobile/system/rea-policy/**"
+      - "mobile/system/Cargo.lock"
+      - "mobile/system/Cargo.toml"
+      - "mobile/system/rust-toolchain.toml"
       - "experiments/mobile-linux/build-plan.mjs"
       - "experiments/mobile-linux/build-executor.mjs"
       - "experiments/mobile-linux/persistent/**"
@@ -23,6 +28,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Prepare pinned Rust toolchain
+        working-directory: mobile/system
+        run: |
+          rustup show
+          cargo test --locked -p rea-policy
       - name: Install host prerequisites
         run: |
           sudo apt-get update
@@ -92,4 +102,5 @@ jobs:
             ${{ runner.temp }}/rea-network/output/**/build-manifest.json
             ${{ runner.temp }}/rea-network/output/**/manifest.json
             ${{ runner.temp }}/rea-network/output/**/*.log
+            ${{ runner.temp }}/rea-network/output/**/rules/*.nft
           if-no-files-found: warn
