@@ -1,7 +1,12 @@
 //! Disposable ARM64 guest transport driver. No production launcher.
 //! Owns a single pair of namespaces, under a caller-held fixture lock.
 use crate::network::fixture_rules;
-use crate::{enrollment::App, network::NetworkGrant};
+use crate::{
+    enrollment::App,
+    network::NetworkGrant,
+    network_backend::SessionDriver,
+    network_lifecycle::Step,
+};
 use std::{
     fs,
     io::{self, Write},
@@ -139,6 +144,38 @@ impl FixtureTransport {
         Ok(())
     }
 
+    /// Remove both allow chains atomically; the independent disconnect
+    /// path remains available if the firewall operation fails.
+    pub fn block(&mut self) -> io::Result<()> {
+        self.secured = false;
+        self.identity = None;
+        if !self.client {
+            return Ok(());
+        }
+        let rules = run(
+            &["netns", "exec", CLIENT, "/usr/sbin/nft", "list", "tables"],
+            None,
+        )?;
+        if rules.trim().is_empty() {
+            return self.disconnect();
+        }
+        if rules.trim() != "table inet rea_app" {
+            return Err(io::Error::other("unexpected client firewall tables"));
+        }
+        run(
+            &["netns", "exec", CLIENT, "/usr/sbin/nft", "-f", "-"],
+            Some("flush chain inet rea_app input\nflush chain inet rea_app output\n"),
+        )?;
+        let table = run(
+            &["netns", "exec", CLIENT, "/usr/sbin/nft", "list", "table", "inet", "rea_app"],
+            None,
+        )?;
+        if table.matches("policy drop;").count() != 3 || table.contains("accept") {
+            return Err(io::Error::other("deny-only firewall not observed"));
+        }
+        Ok(())
+    }
+
     pub fn disconnect(&mut self) -> io::Result<()> {
         self.secured = false;
         self.identity = None;
@@ -238,5 +275,62 @@ impl FixtureTransport {
             return Err(io::Error::other("fixture resources remain"));
         }
         Ok(())
+    }
+}
+
+/// Fixed test session, bound to one immutable enrollment and endpoint.
+ /// Construct and operate only under the exclusive fixture and enrollment locks.
+pub struct FixtureSession {
+    transport: FixtureTransport,
+    grant: NetworkGrant,
+}
+
+impl FixtureSession {
+    pub fn new(grant: NetworkGrant) -> io::Result<Self> {
+        if !grant.valid()
+            || grant.destination.octets() != [10, 77, 20, 2]
+            || grant.port != 8443
+        {
+            return Err(io::Error::other("unsupported fixture grant"));
+        }
+        Ok(Self {
+            transport: FixtureTransport::new()?,
+            grant,
+        })
+    }
+}
+
+impl SessionDriver for FixtureSession {
+    fn execute(&mut self, step: Step, rules: Option<&str>) -> io::Result<()> {
+        if step == Step::InstallFirewall {
+            let expected = fixture_rules(
+                &self.grant.enrollment,
+                Some(self.grant.enrollment.uid),
+                Some(&self.grant),
+            );
+            if rules != Some(expected.as_str()) {
+                return Err(io::Error::other("unexpected compiled policy"));
+            }
+        } else if rules.is_some() {
+            return Err(io::Error::other("unexpected policy argument"));
+        }
+        match step {
+            Step::PrepareDisconnected => self.transport.prepare(),
+            Step::InstallFirewall => self.transport.secure(&self.grant.enrollment, &self.grant),
+            Step::EnableLink => self.transport.enable(),
+            Step::LaunchUnprivileged => self.transport.start_probe(&self.grant.enrollment),
+            Step::BlockTraffic => self.transport.block(),
+            Step::DisableLink => self.transport.disconnect(),
+            Step::StopProcess => self.transport.stop_probe(),
+            Step::RemoveResources => self.transport.cleanup(),
+        }
+    }
+
+    fn disconnect(&mut self) -> io::Result<()> {
+        self.transport.disconnect()
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        self.transport.stop_probe()
     }
 }
