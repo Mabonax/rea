@@ -35,3 +35,5 @@ pub mod enrollment;
 pub mod network;
 
 pub mod network_lifecycle;
+
+pub mod network_supervisor;
