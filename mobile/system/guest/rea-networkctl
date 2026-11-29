@@ -1,0 +1,64 @@
+#!/bin/sh
+# Root-only offline permission administration. Not a network activation API.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[ "$(id -u)" -eq 0 ]
+grep -Fxq 'ID=rea-mobile' /etc/os-release
+[ "$#" -ge 2 ] || exit 2
+operation=$1 id=$2
+case "$id" in [!a-z]*|*[!a-z0-9-]*|'') exit 2 ;; esac
+[ "${#id}" -le 20 ]
+base=/etc/rea-core
+directory="$base/network-grants"
+record="$base/apps/$id"
+target="$directory/$id"
+umask 077
+exec 9>"$base/enrollment.lock"
+flock -x 9
+[ ! -L "$base" ] && [ "$(stat -c '%u:%a' "$base")" = '0:755' ]
+if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+    mkdir -m 0700 -- "$directory"
+fi
+[ -d "$directory" ] && [ ! -L "$directory" ]
+[ "$(stat -c '%u:%a' "$directory")" = '0:700' ]
+case "$operation" in
+    grant)
+        [ "$#" -eq 4 ]
+        [ -f "$record" ] && [ ! -L "$record" ]
+        [ "$(stat -c '%u:%a:%h' "$record")" = '0:644:1' ]
+        read -r uid generation extra < "$record"
+        [ -z "$extra" ] && [ "$uid" -eq "$(id -u "rea-app-$id")" ]
+        [ "$uid" -gt 0 ] && [ "$uid" -lt 4294967295 ]
+        printf '%s\n' "$generation" | grep -Eq '^[a-f0-9]{32}$'
+        destination=$3 port=$4
+        case "$destination" in 10.77.20.*) ;; *) exit 2 ;; esac
+        octet=${destination#10.77.20.}
+        printf '%s\n' "$octet" | grep -Eq '^[1-9][0-9]{0,2}$'
+        [ "$octet" -ge 2 ] && [ "$octet" -le 254 ]
+        printf '%s\n' "$port" | grep -Eq '^[1-9][0-9]{0,4}$'
+        [ "$port" -le 65535 ]
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            [ -f "$target" ] && [ ! -L "$target" ]
+            [ "$(stat -c '%u:%a:%h' "$target")" = '0:600:1' ]
+        else
+            [ "$(find "$directory" -mindepth 1 -maxdepth 1 | wc -l)" -lt 32 ]
+        fi
+        # Stage outside the registry so readers never see partial records.
+        temporary=$(mktemp "$base/network-grant.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        printf '%s %s %s %s connect-tcp\n' "$uid" "$generation" "$destination" "$port" > "$temporary"
+        sync -f "$temporary"
+        mv -T -- "$temporary" "$target"
+        sync -f "$directory"
+        ;;
+    revoke)
+        [ "$#" -eq 2 ]
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            [ -f "$target" ] && [ ! -L "$target" ]
+            [ "$(stat -c '%u:%a:%h' "$target")" = '0:600:1' ]
+            rm -- "$target"
+            sync -f "$directory"
+        fi
+        ;;
+    *) exit 2 ;;
+esac
