@@ -246,6 +246,7 @@ while time.monotonic()<end:
 fi
 after=$(counter "$cgbase/$session/cpu.stat" nr_throttled)
 [ "$after" -gt "$before" ] || { recover "$session" || :; exit 1; }
+printf 'REA_RESOURCE_COUNTER cpu %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_CPU_THROTTLED
 # PIDs: a bounded thread allocation must reach EAGAIN at the task ceiling.
@@ -278,6 +279,7 @@ finally:
 fi
 after=$(counter "$cgbase/$session/pids.events" max)
 [ "$after" -gt "$before" ] || { recover "$session" || :; exit 1; }
+printf 'REA_RESOURCE_COUNTER pids %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_PIDS_DENIED
 # Memory: require a cgroup-local OOM kill. Never allocate outside this group.
@@ -299,6 +301,7 @@ if [ "$status" -ne 137 ] || [ "$after" -le "$before" ]; then
     recover "$session" || :
     exit 1
 fi
+printf 'REA_RESOURCE_COUNTER memory %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_MEMORY_OOM_OK
 rmdir "$cgbase"
