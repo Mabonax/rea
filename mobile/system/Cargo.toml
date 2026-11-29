@@ -1,5 +1,5 @@
 [workspace]
-members = ["rea-common", "rea-config", "rea-policy", "rea-audit", "rea-core", "rea-client", "rea-cli"]
+members = ["rea-common", "rea-config", "rea-policy", "rea-audit", "rea-core", "rea-client", "rea-cli", "rea-networkd"]
 resolver = "3"
 
 [workspace.package]

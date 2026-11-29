@@ -378,13 +378,20 @@ sh -c '
     exec /rea-enrolled-network-session "$@" --crash-fixture
 ' sh "$cgbase/$session" "$(id -u rea-admin)" "$(id -u rea-core)" &
 supervisor_pid=$!
-for _attempt in $(seq 1 15); do
+# Allow the same bounded setup work as the normal lifecycle on slower TCG
+# hosts. The live TCP and SIGKILL checks still follow readiness.
+for _attempt in $(seq 1 60); do
     if [ -s "$crash_ready" ]; then break; fi
     if ! kill -0 "$supervisor_pid" 2>/dev/null; then break; fi
     sleep 1
 done
 if [ ! -f "$crash_ready" ] || [ "$(cat "$crash_ready")" != "$supervisor_pid" ] ||
    ! grep -Fxq "$supervisor_pid" "$cgbase/$session/cgroup.procs"; then
+    if [ -s "$crash_ready" ]; then
+        echo 'crash fixture: readiness PID or cgroup ownership did not match' >&2
+    else
+        echo 'crash fixture: supervisor did not publish readiness' >&2
+    fi
     kill -KILL "$supervisor_pid" 2>/dev/null || :
     wait "$supervisor_pid" 2>/dev/null || :
     recover "$session" || :
@@ -392,6 +399,7 @@ if [ ! -f "$crash_ready" ] || [ "$(cat "$crash_ready")" != "$supervisor_pid" ] |
 fi
 # Independent kernel observation of the live connection before crash.
 if ! ip netns exec rea-driver-client ss -Htn state established | grep -Fq '10.77.20.2:8443'; then
+    echo 'crash fixture: established socket was not observed' >&2
     kill -KILL "$supervisor_pid" 2>/dev/null || :
     wait "$supervisor_pid" 2>/dev/null || :
     recover "$session" || :

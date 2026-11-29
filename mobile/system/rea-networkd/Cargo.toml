@@ -1,0 +1,14 @@
+[package]
+name = "rea-networkd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook = "=0.3.18"
+rea-policy = { path = "../rea-policy" }
+rea-audit = { path = "../rea-audit" }

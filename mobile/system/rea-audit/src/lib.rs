@@ -23,8 +23,22 @@ pub fn record(event: Event) {
         Event::PermissionGranted => "permission.granted",
         Event::PermissionRevoked => "permission.revoked",
     };
-    eprintln!(
-        "{}",
-        serde_json::json!({"event_id":id,"event_schema":1,"component":"rea-core"})
-    );
+    record_component("rea-core", id, &[]);
+}
+
+/// Emit a bounded structured event. Identifiers are chosen by the component.
+pub fn record_component(component: &str, event: &str, fields: &[(&str, &str)]) {
+    if component.len() > 32 || event.len() > 64 {
+        return;
+    }
+    let mut payload = serde_json::Map::new();
+    for &(key, value) in fields.iter().take(4) {
+        if key.len() <= 32 && value.len() <= 96 {
+            payload.insert(key.to_owned(), serde_json::Value::String(value.to_owned()));
+        }
+    }
+    payload.insert("event_id".into(), event.into());
+    payload.insert("event_schema".into(), 1.into());
+    payload.insert("component".into(), component.into());
+    eprintln!("{}", serde_json::Value::Object(payload));
 }

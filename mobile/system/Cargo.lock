@@ -253,6 +253,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rea-networkd"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "rea-audit",
+ "rea-policy",
+ "serde",
+ "serde_json",
+ "signal-hook",
+]
+
+[[package]]
 name = "rea-policy"
 version = "0.3.0"
 dependencies = [

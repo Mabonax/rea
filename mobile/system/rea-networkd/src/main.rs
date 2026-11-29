@@ -1,0 +1,70 @@
+use rea_networkd::{BootScope, Config, Error, Service};
+use signal_hook::{
+    consts::{SIGINT, SIGTERM},
+    iterator::Signals,
+};
+use std::{
+    ffi::OsStr, fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, process::ExitCode,
+};
+
+const USAGE: &str = "usage: rea-networkd --version | (--check-config | --offline) [--config PATH]";
+
+fn load(path: Option<&Path>) -> Result<Config, Error> {
+    let Some(path) = path else {
+        return Ok(Config::default());
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| Error::Configuration)?;
+    if !file.metadata().map_err(|_| Error::Configuration)?.is_file() {
+        return Err(Error::Configuration);
+    }
+    Config::read(file)
+}
+
+fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let config = load(path)?;
+    if mode == "--check-config" {
+        println!("Configuration valid for offline operation");
+        return Ok(());
+    }
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    let mut service = Service::offline(config, BootScope::local()?, |event| event.journal());
+    service.start()?;
+    if signals.forever().next().is_none() {
+        return Err(io::Error::other("signal iterator stopped").into());
+    }
+    service.begin_shutdown()?;
+    service.finish_shutdown()?;
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.as_slice() == ["--version"] {
+        println!("rea-networkd {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let (mode, path) = match args.as_slice() {
+        [mode] if matches!(mode.to_str(), Some("--offline" | "--check-config")) => (mode, None),
+        [mode, flag, path]
+            if matches!(mode.to_str(), Some("--offline" | "--check-config"))
+                && flag == "--config" =>
+        {
+            (mode, Some(Path::new(path)))
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(mode, path) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rea-networkd: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
