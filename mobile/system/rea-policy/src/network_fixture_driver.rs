@@ -81,15 +81,22 @@ impl FixtureTransport {
         if self.client || self.server {
             return Err(io::Error::other("transport already prepared"));
         }
-        run(&["netns", "add", CLIENT], None)?;
+        // The constructor established an empty namespace set and the caller
+        // holds the fixture lock. Record intent before a command may mutate.
         self.client = true;
-        run(&["netns", "add", SERVER], None)?;
+        run(&["netns", "add", CLIENT], None)?;
         self.server = true;
-        run(&["-n", CLIENT, "link", "add", "rea-client", "type", "veth", "peer", "name", "rea-server", "netns", SERVER], None)?;
+        run(&["netns", "add", SERVER], None)?;
         self.linked = true;
+        run(&["-n", CLIENT, "link", "add", "rea-client", "type", "veth", "peer", "name", "rea-server", "netns", SERVER], None)?;
         run(&["-n", CLIENT, "address", "add", "10.77.20.1/24", "dev", "rea-client"], None)?;
         run(&["-n", SERVER, "address", "add", "10.77.20.2/24", "dev", "rea-server"], None)?;
         self.verify_down()
+    }
+
+    fn exists(name: &str) -> io::Result<bool> {
+        let listing = run(&["netns", "list"], None)?;
+        Ok(listing.lines().any(|line| line.split_whitespace().next() == Some(name)))
     }
 
     fn verify_down(&self) -> io::Result<()> {
@@ -149,7 +156,7 @@ impl FixtureTransport {
     pub fn block(&mut self) -> io::Result<()> {
         self.secured = false;
         self.identity = None;
-        if !self.client {
+        if !self.client || !Self::exists(CLIENT)? {
             return Ok(());
         }
         let rules = run(
@@ -179,8 +186,16 @@ impl FixtureTransport {
     pub fn disconnect(&mut self) -> io::Result<()> {
         self.secured = false;
         self.identity = None;
-        if self.linked {
-            run(&["-n", CLIENT, "link", "set", "rea-client", "down"], None)?;
+        if self.client && Self::exists(CLIENT)? {
+            // If link creation failed midway, inspect the namespace before
+            // attempting to address an interface that may not exist.
+            let interfaces = run(&["-n", CLIENT, "-o", "link", "show"], None)?;
+            if interfaces.lines().any(|line| {
+                line.split_whitespace().nth(1)
+                    .is_some_and(|name| name == "rea-client:" || name.starts_with("rea-client@"))
+            }) {
+                run(&["-n", CLIENT, "link", "set", "rea-client", "down"], None)?;
+            }
             self.verify_down()?;
         }
         Ok(())
@@ -254,21 +269,21 @@ impl FixtureTransport {
     pub fn cleanup(&mut self) -> io::Result<()> {
         self.disconnect()?;
         self.stop_probe()?;
-        if self.client {
+        if self.client && Self::exists(CLIENT)? {
             if !run(&["netns", "pids", CLIENT], None)?.trim().is_empty() {
                 return Err(io::Error::other("client namespace still has processes"));
             }
             run(&["netns", "del", CLIENT], None)?;
-            self.client = false;
-            self.linked = false;
         }
-        if self.server {
+        self.client = false;
+        self.linked = false;
+        if self.server && Self::exists(SERVER)? {
             if !run(&["netns", "pids", SERVER], None)?.trim().is_empty() {
                 return Err(io::Error::other("server namespace still has processes"));
             }
             run(&["netns", "del", SERVER], None)?;
-            self.server = false;
         }
+        self.server = false;
         if !run(&["netns", "list"], None)?.trim().is_empty()
             || run(&["-o", "link", "show"], None)?.lines().count() != 1
         {
@@ -278,8 +293,20 @@ impl FixtureTransport {
     }
 }
 
+impl Drop for FixtureTransport {
+    fn drop(&mut self) {
+        // Best effort only. Never report verified closure from Drop.
+        // Independent process stop is attempted even if isolation fails.
+        if self.client || self.server || self.probe.is_some() {
+            let _ = self.disconnect();
+            let _ = self.stop_probe();
+            let _ = self.cleanup();
+        }
+    }
+}
+
 /// Fixed test session, bound to one immutable enrollment and endpoint.
- /// Construct and operate only under the exclusive fixture and enrollment locks.
+/// Construct and operate only under the exclusive fixture and enrollment locks.
 pub struct FixtureSession {
     transport: FixtureTransport,
     grant: NetworkGrant,
