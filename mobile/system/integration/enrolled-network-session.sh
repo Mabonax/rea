@@ -348,6 +348,52 @@ rm -f -- "$scratch"
 printf 'REA_RESOURCE_COUNTER io_read %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_IO_ACCOUNTING_OK
+# Re-authorize only for the isolated crash fixture. Administrative
+# permission is explicitly removed again after the owner is killed.
+sh /rea-networkctl grant netreader 10.77.20.2 8443
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+configure_group "$session"
+crash_ready="$journal_dir/crash-ready"
+[ ! -e "$crash_ready" ]
+sh -c '
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
+    shift
+    exec /rea-enrolled-network-session "$@" --crash-fixture
+' sh "$cgbase/$session" "$(id -u rea-admin)" "$(id -u rea-core)" &
+supervisor_pid=$!
+for attempt in $(seq 1 15); do
+    if [ -s "$crash_ready" ]; then break; fi
+    if ! kill -0 "$supervisor_pid" 2>/dev/null; then break; fi
+    sleep 1
+done
+if [ ! -f "$crash_ready" ] || [ "$(cat "$crash_ready")" != "$supervisor_pid" ] ||
+   ! grep -Fxq "$supervisor_pid" "$cgbase/$session/cgroup.procs"; then
+    kill -KILL "$supervisor_pid" 2>/dev/null || :
+    wait "$supervisor_pid" 2>/dev/null || :
+    recover "$session" || :
+    exit 1
+fi
+# Independent kernel observation of the live connection before crash.
+if ! ip netns exec rea-driver-client ss -Htn state established | grep -Fq '10.77.20.2:8443'; then
+    kill -KILL "$supervisor_pid" 2>/dev/null || :
+    wait "$supervisor_pid" 2>/dev/null || :
+    recover "$session" || :
+    exit 1
+fi
+echo REA_ENROLLED_CRASH_LIVE_FLOW
+kill -KILL "$supervisor_pid"
+status=0
+wait "$supervisor_pid" 2>/dev/null || status=$?
+[ "$status" -eq 137 ]
+# Recovery isolates both links before killing the remaining cgroup.
+recover "$session"
+sh /rea-networkctl revoke netreader
+rm -- "$crash_ready"
+[ ! -e "$journal" ]
+[ ! -e "$cgbase/$session" ]
+[ ! -e /etc/rea-core/network-grants/netreader ]
+echo REA_ENROLLED_SUPERVISOR_CRASH_RECOVERED
 rmdir "$cgbase"
 umount "$cgroot"
 [ ! -e /etc/rea-core/network-grants/netreader ]

@@ -98,6 +98,7 @@ struct CheckedSession {
     server: Option<Server>,
     client: Option<Server>,
     verified: std::rc::Rc<std::cell::Cell<bool>>,
+    crash: bool,
 }
 
 impl CheckedSession {
@@ -129,7 +130,9 @@ impl CheckedSession {
         if &ready != b"ready\n" {
             return Err(io::Error::other("unexpected probe readiness"));
         }
-        println!("REA_ENROLLED_PACKET_UID_OK");
+        if !self.crash {
+            println!("REA_ENROLLED_PACKET_UID_OK");
+        }
         Ok(())
     }
 
@@ -191,8 +194,10 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("disposable guest required"));
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [admin, daemon] = args.as_slice() else {
-        return Err(io::Error::other("expected fixture administrative and daemon UIDs"));
+    let (admin, daemon, crash) = match args.as_slice() {
+        [admin, daemon] => (admin, daemon, false),
+        [admin, daemon, mode] if mode == "--crash-fixture" => (admin, daemon, true),
+        _ => return Err(io::Error::other("invalid fixture arguments")),
     };
     let admin = admin.parse().map_err(io::Error::other)?;
     let daemon = daemon.parse().map_err(io::Error::other)?;
@@ -218,6 +223,7 @@ fn main() -> io::Result<()> {
         server: None,
         client: None,
         verified: verified.clone(),
+        crash,
     };
     let backend = RegistryBackend::new(driver, base.to_owned(), app, admin, daemon)?;
     let mut supervisor = Supervisor::new(backend, app, Some(app.uid), &grant)
@@ -225,6 +231,22 @@ fn main() -> io::Result<()> {
     if supervisor.reconcile() != Outcome::Running {
         let _ = supervisor.revoke();
         return Err(io::Error::other("fixture session activation failed"));
+    }
+    if crash {
+        // The same CheckedSession has established and echoed TCP data.
+        // Publish readiness exclusively to the trusted guest parent.
+        let ready = Path::new("/run/rea-network-owner/crash-ready");
+        let mut file = OpenOptions::new()
+            .write(true).create_new(true).mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(ready)?;
+        writeln!(file, "{}", std::process::id())?;
+        file.sync_all()?;
+        // Parent must forcibly terminate this actual supervisor.
+        // Bounded fallback is a test failure, not successful recovery.
+        thread::sleep(Duration::from_secs(20));
+        let _ = supervisor.revoke();
+        return Err(io::Error::other("crash injection did not arrive"));
     }
     println!("REA_ENROLLED_SESSION_RUNNING");
     // Simulate a committed administrative revoke while holding the same lock.
