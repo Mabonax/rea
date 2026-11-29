@@ -41,3 +41,5 @@ pub mod network_supervisor;
 pub mod network_registry;
 
 pub mod network_backend;
+
+pub mod network_fixture_driver;
