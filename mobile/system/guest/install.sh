@@ -6,7 +6,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 grep -qw 'rea.install=1' /proc/cmdline
 grep -Fxq 'ID=rea-mobile' /etc/os-release
 [ "$(uname -m)" = aarch64 ]
-directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 (cd "$directory" && sha256sum -c SHA256SUMS)
 if ! id rea-core >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin rea-core

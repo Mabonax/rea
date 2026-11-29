@@ -12,10 +12,16 @@ base=/etc/rea-core
 directory="$base/network-grants"
 record="$base/apps/$id"
 target="$directory/$id"
+[ -d "$base" ] && [ ! -L "$base" ]
+[ "$(stat -c '%u:%a' "$base")" = '0:755' ]
+lock="$base/enrollment.lock"
+if [ -e "$lock" ] || [ -L "$lock" ]; then
+    [ -f "$lock" ] && [ ! -L "$lock" ]
+    [ "$(stat -c '%u:%a:%h' "$lock")" = '0:600:1' ]
+fi
 umask 077
-exec 9>"$base/enrollment.lock"
+exec 9>>"$lock"
 flock -x 9
-[ ! -L "$base" ] && [ "$(stat -c '%u:%a' "$base")" = '0:755' ]
 if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
     mkdir -m 0700 -- "$directory"
 fi
@@ -24,6 +30,8 @@ fi
 case "$operation" in
     grant)
         [ "$#" -eq 4 ]
+        [ -d "$base/apps" ] && [ ! -L "$base/apps" ]
+        [ "$(stat -c '%u:%a' "$base/apps")" = '0:755' ]
         [ -f "$record" ] && [ ! -L "$record" ]
         [ "$(stat -c '%u:%a:%h' "$record")" = '0:644:1' ]
         read -r uid generation extra < "$record"

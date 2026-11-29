@@ -2,9 +2,9 @@
 use rea_policy::{
     enrollment::Enrollments,
     network_backend::{RegistryBackend, SessionDriver},
-    network_fixture_driver::FixtureSession,
-    network_registry::NetworkRegistry,
+    network_fixture_driver::{FixtureSession, client_process_verified},
     network_lifecycle::Step,
+    network_registry::NetworkRegistry,
     network_supervisor::{Outcome, Supervisor},
 };
 use std::{
@@ -77,8 +77,17 @@ fn packet_test(reader: u32, other: u32) -> io::Result<Server> {
             return Err(io::Error::other("fixture server exited"));
         }
         let result = Command::new("/usr/bin/timeout")
-            .args(["3", "/usr/sbin/ip", "netns", "exec", "rea-driver-server",
-                "/usr/sbin/ss", "-H", "-ltn", "sport = :8443"])
+            .args([
+                "3",
+                "/usr/sbin/ip",
+                "netns",
+                "exec",
+                "rea-driver-server",
+                "/usr/bin/ss",
+                "-H",
+                "-ltn",
+                "sport = :8443",
+            ])
             .env_clear()
             .output()?;
         if result.status.success() && !result.stdout.is_empty() {
@@ -142,7 +151,11 @@ impl CheckedSession {
         let client = &mut self.client.as_mut().expect("owned client").0;
         let output = client.stdout.as_mut().expect("piped stdout");
         use std::os::fd::AsRawFd;
-        let mut poll = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut poll = libc::pollfd {
+            fd: output.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         if unsafe { libc::poll(&mut poll, 1, 5000) } <= 0 {
             return Err(io::Error::other("established probe not ready"));
         }
@@ -152,6 +165,11 @@ impl CheckedSession {
         if &ready != b"ready\n" {
             return Err(io::Error::other("unexpected probe readiness"));
         }
+        if !client_process_verified(client.id(), &uid, &gid)? {
+            return Err(io::Error::other(
+                "established client identity verification failed",
+            ));
+        }
         if !self.crash {
             println!("REA_ENROLLED_PACKET_UID_OK");
         }
@@ -159,8 +177,14 @@ impl CheckedSession {
     }
 
     fn verify_block(&mut self) -> io::Result<()> {
-        let Some(client) = self.client.as_mut() else { return Ok(()); };
-        client.0.stdin.take().ok_or_else(|| io::Error::other("missing probe stdin"))?
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
+        client
+            .0
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing probe stdin"))?
             .write_all(b"revoke\n")?;
         for _ in 0..80 {
             if let Some(status) = client.0.try_wait()? {
@@ -180,7 +204,7 @@ impl CheckedSession {
 impl SessionDriver for CheckedSession {
     fn execute(&mut self, step: Step, rules: Option<&str>) -> io::Result<()> {
         let result = self.inner.execute(step, rules);
-        match step {
+        let result = match step {
             Step::LaunchUnprivileged if result.is_ok() => self.start_packets(),
             Step::BlockTraffic => {
                 let checked = result.and_then(|()| self.verify_block());
@@ -189,7 +213,11 @@ impl SessionDriver for CheckedSession {
                 checked
             }
             _ => result,
+        };
+        if let Err(error) = &result {
+            eprintln!("fixture step {step:?}: {error}");
         }
+        result
     }
 
     fn disconnect(&mut self) -> io::Result<()> {
@@ -227,13 +255,22 @@ fn main() -> io::Result<()> {
     let _fixture = lock(Path::new("/run/rea-network-fixture.lock"))?;
     let _enrollment = lock(&base.join("enrollment.lock"))?;
     let apps = Enrollments::load(&base.join("apps"), admin, daemon)?;
-    let app = apps.named("netreader").ok_or_else(|| io::Error::other("missing reader"))?;
-    let other = apps.named("netother").ok_or_else(|| io::Error::other("missing other"))?;
+    let app = apps
+        .named("netreader")
+        .ok_or_else(|| io::Error::other("missing reader"))?;
+    let other = apps
+        .named("netother")
+        .ok_or_else(|| io::Error::other("missing other"))?;
     let registry = NetworkRegistry::load(&base.join("network-grants"))?;
-    let grant = registry.authorization(&apps, &app.id, Some(app.uid))
+    let grant = registry
+        .authorization(&apps, &app.id, Some(app.uid))
         .ok_or_else(|| io::Error::other("missing valid reader grant"))?;
-    if registry.authorization(&apps, &app.id, Some(other.uid)).is_some()
-        || registry.authorization(&apps, &other.id, Some(other.uid)).is_some()
+    if registry
+        .authorization(&apps, &app.id, Some(other.uid))
+        .is_some()
+        || registry
+            .authorization(&apps, &other.id, Some(other.uid))
+            .is_some()
     {
         return Err(io::Error::other("unexpected other grant"));
     }
@@ -259,7 +296,9 @@ fn main() -> io::Result<()> {
         // Publish readiness exclusively to the trusted guest parent.
         let ready = Path::new("/run/rea-network-owner/crash-ready");
         let mut file = OpenOptions::new()
-            .write(true).create_new(true).mode(0o600)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(ready)?;
         writeln!(file, "{}", std::process::id())?;

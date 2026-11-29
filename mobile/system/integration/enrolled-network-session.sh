@@ -93,12 +93,16 @@ recover() (
             [ -z "$up" ] || exit 1
         fi
     done
+    if [ "$#" -eq 2 ]; then
+        read -r isolated_at _idle < /proc/uptime || exit 1
+        printf 'REA_CRASH_ISOLATION_UPTIME %s %s\n' "$2" "$isolated_at"
+    fi
     # The journal binds an exact cgroup path, never an arbitrary PID list.
     group="$cgbase/$1"
     if [ -d "$group" ]; then
         [ -f "$group/cgroup.kill" ] || exit 1
         printf '1\n' > "$group/cgroup.kill" || exit 1
-        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        for _attempt in 1 2 3 4 5 6 7 8 9 10; do
             if grep -Fxq 'populated 0' "$group/cgroup.events"; then break; fi
             sleep 1
         done
@@ -173,7 +177,7 @@ trap 'rm -f -- "$ready"' EXIT
     exec sleep 60
 ) &
 owner=$!
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+for _attempt in 1 2 3 4 5 6 7 8 9 10; do
     if grep -Fxq ready "$ready"; then break; fi
     if ! kill -0 "$owner" 2>/dev/null; then break; fi
     sleep 1
@@ -208,7 +212,7 @@ sh -c '
     wait
 ' sh "$cgbase/$session" &
 contained=$!
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+for _attempt in 1 2 3 4 5 6 7 8 9 10; do
     members=$(wc -l < "$cgbase/$session/cgroup.procs")
     if [ "$members" -ge 2 ]; then break; fi
     sleep 1
@@ -306,16 +310,21 @@ recover "$session"
 echo REA_ENROLLED_MEMORY_OOM_OK
 # Storage: resolve the actual root filesystem block device, never assume
 # a host device name. The disposable root disk is the only write target.
-device=$(findmnt -n -o MAJ:MIN --target /)
-printf '%s\n' "$device" | grep -Eq '^[0-9]+:[0-9]+$'
-[ -e "/sys/dev/block/$device" ]
-[ "$(findmnt -n -o FSTYPE --target /)" = ext4 ]
+storage_failure() {
+    printf 'fixture storage: %s\n' "$1" >&2
+    exit 1
+}
+device=$(findmnt -nr -o MAJ:MIN --target /) || storage_failure 'root device lookup failed'
+printf '%s\n' "$device" | grep -Eq '^[0-9]+:[0-9]+$' || storage_failure "unexpected root device: $device"
+[ -e "/sys/dev/block/$device" ] || storage_failure "root device $device is missing from sysfs"
+[ "$(findmnt -nr -o FSTYPE --target /)" = ext4 ] || storage_failure 'root filesystem is not ext4'
 session=$(cat /proc/sys/kernel/random/uuid)
 write_intent "$session"
 configure_group "$session"
 group_path="$cgbase/$session"
 printf '%s rbps=1048576 wbps=1048576\n' "$device" > "$group_path/io.max"
-awk -v dev="$device" '$1==dev { for(i=2;i<=NF;i++) {if($i=="rbps=1048576") r=1; if($i=="wbps=1048576") w=1} } END {exit !(r&&w)}' "$group_path/io.max"
+awk -v dev="$device" '$1==dev { for(i=2;i<=NF;i++) {if($i=="rbps=1048576") r=1; if($i=="wbps=1048576") w=1} } END {exit !(r&&w)}' "$group_path/io.max" ||
+    storage_failure "unexpected limits for $device: $(cat "$group_path/io.max")"
 io_bytes() {
     awk -v dev="$device" -v key="$2" '$1==dev {for(i=2;i<=NF;i++) {split($i,a,"="); if(a[1]==key) {print a[2]; found=1}}} END {if(!found) print 0}' "$1"
 }
@@ -331,7 +340,11 @@ if ! timeout -k 2 30 sh -c '
     exit 1
 fi
 after=$(io_bytes "$group_path/io.stat" wbytes)
-[ "$((after-before))" -ge 4194304 ] || { rm -f -- "$scratch"; recover "$session" || :; exit 1; }
+if [ "$((after-before))" -lt 4194304 ]; then
+    rm -f -- "$scratch"
+    recover "$session" || :
+    storage_failure "direct write counter increased from $before to $after for $device"
+fi
 printf 'REA_RESOURCE_COUNTER io_write %s %s\n' "$before" "$after"
 before=$(io_bytes "$group_path/io.stat" rbytes)
 if ! timeout -k 2 30 sh -c '
@@ -344,7 +357,10 @@ if ! timeout -k 2 30 sh -c '
 fi
 after=$(io_bytes "$group_path/io.stat" rbytes)
 rm -f -- "$scratch"
-[ "$((after-before))" -ge 4194304 ] || { recover "$session" || :; exit 1; }
+if [ "$((after-before))" -lt 4194304 ]; then
+    recover "$session" || :
+    storage_failure "direct read counter increased from $before to $after for $device"
+fi
 printf 'REA_RESOURCE_COUNTER io_read %s %s\n' "$before" "$after"
 recover "$session"
 echo REA_ENROLLED_IO_ACCOUNTING_OK
@@ -362,7 +378,7 @@ sh -c '
     exec /rea-enrolled-network-session "$@" --crash-fixture
 ' sh "$cgbase/$session" "$(id -u rea-admin)" "$(id -u rea-core)" &
 supervisor_pid=$!
-for attempt in $(seq 1 15); do
+for _attempt in $(seq 1 15); do
     if [ -s "$crash_ready" ]; then break; fi
     if ! kill -0 "$supervisor_pid" 2>/dev/null; then break; fi
     sleep 1
@@ -382,12 +398,16 @@ if ! ip netns exec rea-driver-client ss -Htn state established | grep -Fq '10.77
     exit 1
 fi
 echo REA_ENROLLED_CRASH_LIVE_FLOW
+read -r kill_at _idle < /proc/uptime
 kill -KILL "$supervisor_pid"
 status=0
 wait "$supervisor_pid" 2>/dev/null || status=$?
 [ "$status" -eq 137 ]
 # Recovery isolates both links before killing the remaining cgroup.
-recover "$session"
+if ! recover "$session" "$kill_at"; then
+    echo REA_ENROLLED_RECOVERY_QUARANTINED
+    exit 1
+fi
 sh /rea-networkctl revoke netreader
 rm -- "$crash_ready"
 [ ! -e "$journal" ]

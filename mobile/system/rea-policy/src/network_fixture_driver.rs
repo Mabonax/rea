@@ -2,10 +2,7 @@
 //! Owns a single pair of namespaces, under a caller-held fixture lock.
 use crate::network::fixture_rules;
 use crate::{
-    enrollment::App,
-    network::NetworkGrant,
-    network_backend::SessionDriver,
-    network_lifecycle::Step,
+    enrollment::App, network::NetworkGrant, network_backend::SessionDriver, network_lifecycle::Step,
 };
 use std::{
     fs,
@@ -25,12 +22,20 @@ fn run(args: &[&str], input: Option<&str>) -> io::Result<String> {
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     if let Some(data) = input {
-        let result = child.stdin.take().expect("piped stdin").write_all(data.as_bytes());
+        let result = child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(data.as_bytes());
         if let Err(error) = result {
             let _ = child.kill();
             let _ = child.wait();
@@ -38,10 +43,45 @@ fn run(args: &[&str], input: Option<&str>) -> io::Result<String> {
         }
     }
     let result = child.wait_with_output()?;
-    if !result.status.success() || result.stdout.len() > 65536 {
-        return Err(io::Error::other("fixture networking command failed"));
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr[..result.stderr.len().min(1024)]);
+        return Err(io::Error::other(format!("ip {args:?}: {}", stderr.trim())));
+    }
+    if result.stdout.len() > 65536 {
+        return Err(io::Error::other("fixture networking output too large"));
     }
     String::from_utf8(result.stdout).map_err(io::Error::other)
+}
+
+/// Verify the actual fixed fixture child after it joins the client namespace.
+pub fn client_process_verified(pid: u32, uid: &str, gid: &str) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let field = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
+    };
+    let ids = format!("{uid}\t{uid}\t{uid}\t{uid}");
+    let gids = format!("{gid}\t{gid}\t{gid}\t{gid}");
+    let actual = fs::metadata(format!("/proc/{pid}/ns/net"))?;
+    let expected = fs::metadata(format!("/run/netns/{CLIENT}"))?;
+    let group = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+    let owner_group = fs::read_to_string("/proc/self/cgroup")?;
+    Ok(field("Uid:") == Some(ids.as_str())
+        && field("Gid:") == Some(gids.as_str())
+        && field("Groups:") == Some("")
+        && field("NoNewPrivs:") == Some("1")
+        && ["CapEff:", "CapBnd:", "CapPrm:", "CapInh:", "CapAmb:"]
+            .iter()
+            .all(|key| {
+                field(key)
+                    .is_some_and(|value| !value.is_empty() && value.bytes().all(|b| b == b'0'))
+            })
+        && actual.ino() == expected.ino()
+        && actual.dev() == expected.dev()
+        && group == owner_group)
 }
 
 pub struct FixtureTransport {
@@ -58,12 +98,20 @@ impl FixtureTransport {
     pub fn new() -> io::Result<Self> {
         if std::env::consts::ARCH != "aarch64"
             || unsafe { libc::geteuid() } != 0
-            || !fs::read_to_string("/etc/os-release")?.lines().any(|s| s == "ID=rea-mobile")
-            || !fs::read_to_string("/proc/cmdline")?.split_whitespace().any(|s| s == "rea.network-fixture=1")
+            || !fs::read_to_string("/etc/os-release")?
+                .lines()
+                .any(|s| s == "ID=rea-mobile")
+            || !fs::read_to_string("/proc/cmdline")?
+                .split_whitespace()
+                .any(|s| s == "rea.network-fixture=1")
             || !run(&["netns", "list"], None)?.trim().is_empty()
             || run(&["-o", "link", "show"], None)?.lines().count() != 1
-            || !run(&["-4", "route", "show", "table", "main"], None)?.trim().is_empty()
-            || !run(&["-6", "route", "show", "default"], None)?.trim().is_empty()
+            || !run(&["-4", "route", "show", "table", "main"], None)?
+                .trim()
+                .is_empty()
+            || !run(&["-6", "route", "show", "default"], None)?
+                .trim()
+                .is_empty()
         {
             return Err(io::Error::other("offline fixture guest required"));
         }
@@ -88,15 +136,55 @@ impl FixtureTransport {
         self.server = true;
         run(&["netns", "add", SERVER], None)?;
         self.linked = true;
-        run(&["-n", CLIENT, "link", "add", "rea-client", "type", "veth", "peer", "name", "rea-server", "netns", SERVER], None)?;
-        run(&["-n", CLIENT, "address", "add", "10.77.20.1/24", "dev", "rea-client"], None)?;
-        run(&["-n", SERVER, "address", "add", "10.77.20.2/24", "dev", "rea-server"], None)?;
+        run(
+            &[
+                "-n",
+                CLIENT,
+                "link",
+                "add",
+                "rea-client",
+                "type",
+                "veth",
+                "peer",
+                "name",
+                "rea-server",
+                "netns",
+                SERVER,
+            ],
+            None,
+        )?;
+        run(
+            &[
+                "-n",
+                CLIENT,
+                "address",
+                "add",
+                "10.77.20.1/24",
+                "dev",
+                "rea-client",
+            ],
+            None,
+        )?;
+        run(
+            &[
+                "-n",
+                SERVER,
+                "address",
+                "add",
+                "10.77.20.2/24",
+                "dev",
+                "rea-server",
+            ],
+            None,
+        )?;
         self.verify_down()
     }
 
     fn exists(name: &str) -> io::Result<bool> {
         let listing = run(&["netns", "list"], None)?;
-        Ok(listing.lines().any(|line| line.split_whitespace().next() == Some(name)))
+        Ok(listing
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(name)))
     }
 
     fn verify_down(&self) -> io::Result<()> {
@@ -109,7 +197,10 @@ impl FixtureTransport {
 
     /// Install only compiler-generated rules, while disconnected.
     pub fn secure(&mut self, app: &App, grant: &NetworkGrant) -> io::Result<()> {
-        if !self.linked || self.secured || !grant.valid() || &grant.enrollment != app
+        if !self.linked
+            || self.secured
+            || !grant.valid()
+            || &grant.enrollment != app
             || grant.destination.octets() != [10, 77, 20, 2]
             || grant.port != 8443
         {
@@ -117,8 +208,23 @@ impl FixtureTransport {
         }
         self.verify_down()?;
         let rules = fixture_rules(app, Some(app.uid), Some(grant));
-        run(&["netns", "exec", CLIENT, "/usr/sbin/nft", "-f", "-"], Some(&rules))?;
-        let table = run(&["netns", "exec", CLIENT, "/usr/sbin/nft", "list", "table", "inet", "rea_app"], None)?;
+        run(
+            &["netns", "exec", CLIENT, "/usr/sbin/nft", "-f", "-"],
+            Some(&rules),
+        )?;
+        let table = run(
+            &[
+                "netns",
+                "exec",
+                CLIENT,
+                "/usr/sbin/nft",
+                "list",
+                "table",
+                "inet",
+                "rea_app",
+            ],
+            None,
+        )?;
         if table.matches("policy drop;").count() != 3 {
             return Err(io::Error::other("default deny not observed"));
         }
@@ -128,7 +234,16 @@ impl FixtureTransport {
             Some(server_rules),
         )?;
         let server_table = run(
-            &["netns", "exec", SERVER, "/usr/sbin/nft", "list", "table", "inet", "rea_fixture"],
+            &[
+                "netns",
+                "exec",
+                SERVER,
+                "/usr/sbin/nft",
+                "list",
+                "table",
+                "inet",
+                "rea_fixture",
+            ],
             None,
         )?;
         if server_table.matches("policy drop;").count() != 3 {
@@ -145,7 +260,10 @@ impl FixtureTransport {
         }
         run(&["-n", SERVER, "link", "set", "rea-server", "up"], None)?;
         run(&["-n", CLIENT, "link", "set", "rea-client", "up"], None)?;
-        if !run(&["-n", CLIENT, "route", "show", "default"], None)?.trim().is_empty() {
+        if !run(&["-n", CLIENT, "route", "show", "default"], None)?
+            .trim()
+            .is_empty()
+        {
             return Err(io::Error::other("unexpected default route"));
         }
         Ok(())
@@ -174,7 +292,16 @@ impl FixtureTransport {
             Some("flush chain inet rea_app input\nflush chain inet rea_app output\n"),
         )?;
         let table = run(
-            &["netns", "exec", CLIENT, "/usr/sbin/nft", "list", "table", "inet", "rea_app"],
+            &[
+                "netns",
+                "exec",
+                CLIENT,
+                "/usr/sbin/nft",
+                "list",
+                "table",
+                "inet",
+                "rea_app",
+            ],
             None,
         )?;
         if table.matches("policy drop;").count() != 3 || table.contains("accept") {
@@ -191,7 +318,8 @@ impl FixtureTransport {
             // attempting to address an interface that may not exist.
             let interfaces = run(&["-n", CLIENT, "-o", "link", "show"], None)?;
             if interfaces.lines().any(|line| {
-                line.split_whitespace().nth(1)
+                line.split_whitespace()
+                    .nth(1)
                     .is_some_and(|name| name == "rea-client:" || name.starts_with("rea-client@"))
             }) {
                 run(&["-n", CLIENT, "link", "set", "rea-client", "down"], None)?;
@@ -224,10 +352,23 @@ impl FixtureTransport {
         }
         let gid = gid.to_string();
         let child = Command::new("/usr/sbin/ip")
-            .args(["netns", "exec", CLIENT, "/usr/bin/setpriv", "--reuid", &uid,
-                "--regid", &gid, "--clear-groups", "--bounding-set=-all",
-                "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
-                "/usr/bin/sleep", "60"])
+            .args([
+                "netns",
+                "exec",
+                CLIENT,
+                "/usr/bin/setpriv",
+                "--reuid",
+                &uid,
+                "--regid",
+                &gid,
+                "--clear-groups",
+                "--bounding-set=-all",
+                "--inh-caps=-all",
+                "--ambient-caps=-all",
+                "--no-new-privs",
+                "/usr/bin/sleep",
+                "60",
+            ])
             .env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
             .env("LC_ALL", "C")
@@ -243,27 +384,8 @@ impl FixtureTransport {
             if child.try_wait()?.is_some() {
                 return Err(io::Error::other("probe exited during setup"));
             }
-            if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
-                let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
-                let ids = format!("{uid}\t{uid}\t{uid}\t{uid}");
-                let gids = format!("{gid}\t{gid}\t{gid}\t{gid}");
-                let correct_namespace = fs::metadata(format!("/proc/{pid}/ns/net"))
-                    .and_then(|actual| fs::metadata(format!("/run/netns/{CLIENT}"))
-                        .map(|expected| {
-                            use std::os::unix::fs::MetadataExt;
-                            actual.ino() == expected.ino() && actual.dev() == expected.dev()
-                        }))
-                    .unwrap_or(false);
-                if field("Uid:") == Some(ids.as_str())
-                    && field("Gid:") == Some(gids.as_str())
-                    && field("Groups:") == Some("")
-                    && field("NoNewPrivs:") == Some("1")
-                    && ["CapEff:", "CapBnd:", "CapPrm:", "CapInh:", "CapAmb:"].iter().all(|key|
-                        field(key).is_some_and(|value| !value.is_empty() && value.bytes().all(|b| b == b'0')))
-                    && correct_namespace
-                {
-                    return Ok(());
-                }
+            if client_process_verified(pid, &uid, &gid).unwrap_or(false) {
+                return Ok(());
             }
             thread::sleep(Duration::from_millis(25));
         }
@@ -330,10 +452,7 @@ pub struct FixtureSession {
 
 impl FixtureSession {
     pub fn new(grant: NetworkGrant) -> io::Result<Self> {
-        if !grant.valid()
-            || grant.destination.octets() != [10, 77, 20, 2]
-            || grant.port != 8443
-        {
+        if !grant.valid() || grant.destination.octets() != [10, 77, 20, 2] || grant.port != 8443 {
             return Err(io::Error::other("unsupported fixture grant"));
         }
         Ok(Self {

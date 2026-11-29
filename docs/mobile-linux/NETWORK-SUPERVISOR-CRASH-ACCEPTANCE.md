@@ -7,10 +7,14 @@ parent verifies the PID belongs to the journal-bound cgroup and observes
 an established TCP socket in the client namespace before sending SIGKILL
 to its direct child. It requires status 137 and invokes external
 network-first cgroup recovery, then revokes the temporary grant.
+The Rust supervisor checks the established client's credentials, capability
+sets, NoNewPrivileges, network namespace and cgroup membership. The parent
+records guest uptime just before sending SIGKILL and after confirming both
+namespaces have no links up. The runtime report records the elapsed interval
+in milliseconds at the granularity of the guest's /proc/uptime clock.
 
 The gate adds REA_ENROLLED_CRASH_LIVE_FLOW and
-REA_ENROLLED_SUPERVISOR_CRASH_RECOVERED. The test verifies pre-crash
-connectivity and post-recovery resource absence, not uninterrupted
-packet denial during the interval between supervisor death and isolation.
-No production crash service, reboot recovery, or passed runtime result
-is claimed. Compilation, lint, shell and ARM64 runtime checks remain open.
+REA_ENROLLED_SUPERVISOR_CRASH_RECOVERED. The test observes pre-crash
+connectivity and confirms link isolation and resource cleanup after the crash.
+Packet behavior between those observations and production or reboot recovery
+are outside the fixture coverage.

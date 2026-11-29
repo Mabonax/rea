@@ -2,7 +2,14 @@
 set -efu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 step=init
-trap 'code=$?; if [ "$code" -ne 0 ]; then printf "\nREA_PHASE17_FAILED %s\n" "$step" > /dev/ttyAMA0; systemctl --no-block poweroff; fi' EXIT
+on_exit() {
+    code=$?
+    if [ "$code" -ne 0 ]; then
+        printf '\nREA_PHASE17_FAILED %s\n' "$step" > /dev/ttyAMA0
+        systemctl --no-block poweroff
+    fi
+}
+trap on_exit EXIT
 
 app() { runuser -u rea -- /usr/local/bin/rea-mobile --json "$@"; }
 admin() { runuser -u rea-admin -- /usr/local/bin/rea-mobile --json "$@"; }
@@ -80,7 +87,7 @@ case " $(cat /proc/cmdline) " in
     rea-networkctl revoke reader
     [ ! -e /etc/rea-core/network-grants/reader ]
     emit REA_NETWORK_GRANTS_PERSISTED
-    step=launcher-reboot
+    step='launcher-reboot'
     [ ! -e /var/lib/rea-app-reader/result ]
     rea-appctl start reader
     wait_for_result /var/lib/rea-app-reader/result
@@ -90,7 +97,7 @@ case " $(cat /proc/cmdline) " in
     emit REA_APP_PERMISSIONS_PERSISTED
     step=shutdown
     systemctl stop rea-core.service
-    step=bus-name-ownership
+    step='bus-name-ownership'
     if runuser -u rea -- busctl --system call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus RequestName su "$bus" 4 > /run/rea-phase17-name.log 2>&1; then
         cat /run/rea-phase17-name.log > /dev/ttyAMA0
         exit 1
@@ -195,6 +202,14 @@ grants=/etc/rea-core/network-grants
 [ -z "$(ls -A "$grants")" ]
 if runuser -u rea-app-reader -- rea-networkctl grant reader 10.77.20.2 8443; then exit 1; fi
 if rea-networkctl grant absent 10.77.20.2 8443; then exit 1; fi
+lock=/etc/rea-core/enrollment.lock
+mv -- "$lock" "$lock.test-original"
+printf '%s\n' unchanged > /run/rea-phase17-lock-target
+ln -s /run/rea-phase17-lock-target "$lock"
+if rea-networkctl grant reader 10.77.20.2 8443; then exit 1; fi
+[ "$(cat /run/rea-phase17-lock-target)" = unchanged ]
+rm -- "$lock" /run/rea-phase17-lock-target
+mv -- "$lock.test-original" "$lock"
 if rea-networkctl grant reader 10.77.20.255 8443; then exit 1; fi
 if rea-networkctl grant reader 10.77.20.2 65536; then exit 1; fi
 rea-networkctl grant reader 10.77.20.2 8443
@@ -241,7 +256,7 @@ journalctl -b -u rea-core.service -o cat --no-pager |
 emit REA_APP_PERMISSIONS_OK
 emit REA_NETWORK_GRANTS_OK
 
-step=launcher-install
+step='launcher-install'
 install -d -m 0755 /run/rea-launcher-check
 cat > /run/rea-launcher-check/program <<'PROGRAM'
 #!/bin/sh
@@ -273,7 +288,7 @@ if runuser -u rea -- rea-appctl install reader /run/rea-launcher-check/program; 
 if rea-appctl start reader; then exit 1; fi
 rea-appctl install reader /run/rea-launcher-check/program
 rea-appctl install other /run/rea-launcher-check/program
-step=launcher-isolation
+step='launcher-isolation'
 rea-appctl start reader
 wait_for_result /var/lib/rea-app-reader/result
 grep -Fq '"id":"reader"' /var/lib/rea-app-reader/result
@@ -285,7 +300,7 @@ grep -Eq '^Seccomp:[[:space:]]+2$' "/proc/$launcher_pid/status"
 grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$launcher_pid/status"
 [ "$(readlink "/proc/$launcher_pid/ns/net")" != "$(readlink /proc/1/ns/net)" ]
 [ "$(stat -c '%U:%a' /var/lib/rea-app-reader)" = 'rea-app-reader:700' ]
-step=launcher-hardening
+step='launcher-hardening'
 launcher=rea-app@reader.service
 for property in NoNewPrivileges ProtectHome PrivateTmp PrivateDevices PrivateNetwork \
     ProtectKernelTunables ProtectKernelModules ProtectControlGroups RestrictSUIDSGID; do
@@ -302,7 +317,7 @@ wait_for_result /var/lib/rea-app-other/result
 grep -Fxq denied /var/lib/rea-app-other/result
 rea-appctl stop other
 
-step=launcher-removal
+step='launcher-removal'
 generation=$(cut -d ' ' -f 2 /etc/rea-core/apps/reader)
 rea-enroll-app remove reader
 [ -f "/var/lib/rea-retired-apps/reader-$generation.program" ]

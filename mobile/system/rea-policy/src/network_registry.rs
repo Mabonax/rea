@@ -76,7 +76,11 @@ impl NetworkRegistry {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(entry.path())?;
             let meta = file.metadata()?;
-            if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 {
+            if !meta.is_file()
+                || meta.uid() != 0
+                || meta.mode() & 0o777 != 0o600
+                || meta.nlink() != 1
+            {
                 return Err(io::Error::other("unsafe network grant file"));
             }
             let mut data = String::new();
@@ -103,7 +107,9 @@ impl NetworkRegistry {
         let registry = Self::load(&base.join("network-grants"))?;
         let grant = registry
             .authorization(&enrollments, id, verified_uid)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "network grant denied"))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::PermissionDenied, "network grant denied")
+            })?;
         Ok((grant.enrollment.clone(), grant))
     }
 
