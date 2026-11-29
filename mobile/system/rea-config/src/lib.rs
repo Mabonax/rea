@@ -1,4 +1,7 @@
-use rea_policy::enrollment::{App, MAX_APPS};
+use rea_policy::{
+    enrollment::{App, MAX_APPS},
+    network::NetworkGrant,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
@@ -12,6 +15,7 @@ use std::{
 
 pub const MAX_VALUE: usize = 128;
 const MAX_FILE: u64 = 4096;
+const MAX_NETWORK_FILE: u64 = 8192;
 const KEY: &str = "system.label";
 const DEFAULT: &str = "REA Linux Mobile";
 
@@ -34,6 +38,13 @@ struct State {
 #[serde(deny_unknown_fields)]
 struct Grants {
     allowed: Vec<App>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NetworkGrants {
+    schema_version: u32,
+    allowed: Vec<NetworkGrant>,
 }
 
 pub struct Store {
@@ -88,7 +99,7 @@ impl Store {
             directory: directory.into(),
             _lock: lock,
         };
-        for name in ["config.next", "grants.next"] {
+        for name in ["config.next", "grants.next", "network-grants.next"] {
             store.remove_interrupted(name)?;
         }
         if let Ok(Some(state)) = store.load()
@@ -120,6 +131,11 @@ impl Store {
     }
 
     fn read_record<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
+        let limit = if name == "network-grants.json" {
+            MAX_NETWORK_FILE
+        } else {
+            MAX_FILE
+        };
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -131,8 +147,8 @@ impl Store {
         };
         check_file(&file)?;
         let mut bytes = Vec::new();
-        file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FILE {
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
             return Err(io::Error::other("config too large"));
         }
         Ok(Some(serde_json::from_slice(&bytes)?))
@@ -156,7 +172,12 @@ impl Store {
         let temporary = self.directory.join(next);
         let mut data = serde_json::to_vec(state)?;
         data.push(b'\n');
-        if data.len() as u64 > MAX_FILE {
+        let limit = if name == "network-grants.json" {
+            MAX_NETWORK_FILE
+        } else {
+            MAX_FILE
+        };
+        if data.len() as u64 > limit {
             return Err(io::Error::other("state too large"));
         }
         let mut file = OpenOptions::new()
@@ -212,6 +233,70 @@ impl Store {
         }
         grants.allowed.sort();
         self.write_record("grants.json", "grants.next", &grants)
+            .map_err(|_| Error::Unavailable)
+    }
+
+    fn network_grants(&self) -> Result<NetworkGrants, Error> {
+        let grants: NetworkGrants = self
+            .read_record("network-grants.json")
+            .map_err(|_| Error::Unavailable)?
+            .unwrap_or(NetworkGrants {
+                schema_version: 1,
+                allowed: Vec::new(),
+            });
+        if grants.schema_version != 1
+            || grants.allowed.len() > MAX_APPS
+            || grants.allowed.iter().any(|g| !g.valid())
+            || !grants
+                .allowed
+                .windows(2)
+                .all(|pair| pair[0].enrollment.id < pair[1].enrollment.id)
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(grants)
+    }
+
+    /// Caller must provide the current trusted enrollment under its lock.
+    pub fn network_grant(&self, app: &App) -> Result<Option<NetworkGrant>, Error> {
+        if !app.valid() {
+            return Err(Error::Invalid);
+        }
+        Ok(self
+            .network_grants()?
+            .allowed
+            .into_iter()
+            .find(|g| &g.enrollment == app))
+    }
+
+    /// One exact endpoint per application. None revokes the current grant.
+    /// Caller must authorize the operation and serialize enrollment changes.
+    pub fn set_network_grant(
+        &mut self,
+        app: &App,
+        grant: Option<&NetworkGrant>,
+        current: impl Fn(&App) -> bool,
+    ) -> Result<(), Error> {
+        if !app.valid()
+            || !current(app)
+            || grant.is_some_and(|g| !g.valid() || &g.enrollment != app)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut grants = self.network_grants()?;
+        grants
+            .allowed
+            .retain(|g| g.enrollment.id != app.id && current(&g.enrollment));
+        if let Some(grant) = grant {
+            grants.allowed.push(grant.clone());
+        }
+        grants
+            .allowed
+            .sort_by(|a, b| a.enrollment.id.cmp(&b.enrollment.id));
+        if grants.allowed.len() > MAX_APPS {
+            return Err(Error::Invalid);
+        }
+        self.write_record("network-grants.json", "network-grants.next", &grants)
             .map_err(|_| Error::Unavailable)
     }
 
@@ -354,6 +439,63 @@ mod tests {
         symlink("writer.lock", &path).unwrap();
         assert_eq!(store.set(KEY, "safe"), Err(Error::Unavailable));
         assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn network_grants_persist_revoke_and_reject_stale_or_corrupt_records() {
+        use rea_policy::network::NetworkAction;
+        let dir = temp();
+        let app = App {
+            id: "reader".into(),
+            uid: 901,
+            generation: "a".repeat(32),
+        };
+        let replacement = App {
+            generation: "b".repeat(32),
+            ..app.clone()
+        };
+        let grant = NetworkGrant {
+            enrollment: app.clone(),
+            destination: "10.77.20.2".parse().unwrap(),
+            port: 8443,
+            action: NetworkAction::ConnectTcp,
+        };
+        let mut store = Store::open(&dir).unwrap();
+        assert_eq!(store.network_grant(&app).unwrap(), None);
+        assert_eq!(
+            store.set_network_grant(&app, Some(&grant), |_| false),
+            Err(Error::Invalid)
+        );
+        store
+            .set_network_grant(&app, Some(&grant), |_| true)
+            .unwrap();
+        drop(store);
+        put(&dir.join("network-grants.next"), b"interrupted");
+        let mut store = Store::open(&dir).unwrap();
+        assert!(!dir.join("network-grants.next").exists());
+        assert_eq!(store.network_grant(&app).unwrap(), Some(grant.clone()));
+        assert_eq!(store.network_grant(&replacement).unwrap(), None);
+        assert_eq!(
+            store.set_network_grant(&replacement, Some(&grant), |_| true),
+            Err(Error::Invalid)
+        );
+        store
+            .set_network_grant(&replacement, None, |_| true)
+            .unwrap();
+        assert_eq!(store.network_grant(&app).unwrap(), None);
+        let path = dir.join("network-grants.json");
+        fs::remove_file(&path).unwrap();
+        put(&path, br#"{"schema_version":2,"allowed":[]}"#);
+        assert_eq!(store.network_grant(&app), Err(Error::Unavailable));
+        assert_eq!(
+            store.set_network_grant(&app, Some(&grant), |_| true),
+            Err(Error::Unavailable)
+        );
+        fs::remove_file(&path).unwrap();
+        symlink("writer.lock", &path).unwrap();
+        assert_eq!(store.network_grant(&app), Err(Error::Unavailable));
         drop(store);
         fs::remove_dir_all(dir).unwrap();
     }

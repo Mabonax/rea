@@ -1,13 +1,16 @@
 //! Network policy contracts only. No network access is enabled by this module.
 use crate::enrollment::App;
+use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, net::Ipv4Addr};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NetworkAction {
     ConnectTcp,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkGrant {
     pub enrollment: App,
     pub destination: Ipv4Addr,
