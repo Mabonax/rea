@@ -1,14 +1,15 @@
 //! Disposable guest acceptance only: actual registry records, fixed probe.
 use rea_policy::{
     enrollment::Enrollments,
-    network_backend::RegistryBackend,
+    network_backend::{RegistryBackend, SessionDriver},
     network_fixture_driver::FixtureSession,
     network_registry::NetworkRegistry,
+    network_lifecycle::Step,
     network_supervisor::{Outcome, Supervisor},
 };
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
     process::{Child, Command, Stdio},
@@ -39,11 +40,11 @@ impl Drop for Server {
     }
 }
 
-fn packet_test(reader: u32, other: u32) -> io::Result<()> {
+fn packet_test(reader: u32, other: u32) -> io::Result<Server> {
     let mut server = Server(
         Command::new("/usr/sbin/ip")
             .args(["netns", "exec", "rea-driver-server", "/usr/bin/python3", "-u", "-c",
-                "import socket\nwith socket.socket() as s:\n s.bind(('10.77.20.2',8443))\n s.listen(4)\n print('ready',flush=True)\n while True:\n  c,_=s.accept()\n  with c: c.sendall(b'rea-enrolled')"])
+                "import socket\nwith socket.socket() as s:\n s.bind(('10.77.20.2',8443))\n s.listen(4)\n print('ready',flush=True)\n while True:\n  c,_=s.accept()\n  with c:\n   c.sendall(b'rea-enrolled')\n   c.settimeout(10)\n   try:\n    while True:\n     data=c.recv(64)\n     if not data: break\n     c.sendall(data)\n   except (TimeoutError,ConnectionError): pass"])
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -85,7 +86,96 @@ fn packet_test(reader: u32, other: u32) -> io::Result<()> {
             return Err(io::Error::other("enrolled packet probe failed"));
         }
     }
-    Ok(())
+    Ok(server)
+}
+
+// Test-only decorator: inspect the firewall boundary before link-down.
+// The helper stays alive across BlockTraffic and is reaped before cleanup.
+struct CheckedSession {
+    inner: FixtureSession,
+    reader: u32,
+    other: u32,
+    server: Option<Server>,
+    client: Option<Server>,
+    verified: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl CheckedSession {
+    fn start_packets(&mut self) -> io::Result<()> {
+        self.server = Some(packet_test(self.reader, self.other)?);
+        let uid = self.reader.to_string();
+        let child = Command::new("/usr/sbin/ip")
+            .args(["netns", "exec", "rea-driver-client", "/usr/bin/setpriv",
+                "--reuid", &uid, "--regid", &uid, "--clear-groups",
+                "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
+                "--no-new-privs", "/usr/bin/python3", "-u", "-c",
+                "import socket,sys,select\nwith socket.create_connection(('10.77.20.2',8443),timeout=2) as s:\n assert s.recv(64)==b'rea-enrolled'\n s.sendall(b'before')\n assert s.recv(64)==b'before'\n print('ready',flush=True)\n assert select.select([sys.stdin],[],[],10)[0]\n assert sys.stdin.readline().strip()=='revoke'\n s.sendall(b'after')\n try:\n  s.recv(64)\n except TimeoutError: pass\n else: raise AssertionError('established flow not blocked')\n try:\n  socket.create_connection(('10.77.20.2',8443),timeout=2)\n except TimeoutError: pass\n else: raise AssertionError('new connection not blocked')"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        self.client = Some(Server(child));
+        let client = &mut self.client.as_mut().expect("owned client").0;
+        let output = client.stdout.as_mut().expect("piped stdout");
+        use std::os::fd::AsRawFd;
+        let mut poll = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut poll, 1, 5000) } <= 0 {
+            return Err(io::Error::other("established probe not ready"));
+        }
+        use std::io::Read;
+        let mut ready = [0; 6];
+        output.read_exact(&mut ready)?;
+        if &ready != b"ready\n" {
+            return Err(io::Error::other("unexpected probe readiness"));
+        }
+        println!("REA_ENROLLED_PACKET_UID_OK");
+        Ok(())
+    }
+
+    fn verify_block(&mut self) -> io::Result<()> {
+        let Some(client) = self.client.as_mut() else { return Ok(()); };
+        client.0.stdin.take().ok_or_else(|| io::Error::other("missing probe stdin"))?
+            .write_all(b"revoke\n")?;
+        for _ in 0..80 {
+            if let Some(status) = client.0.try_wait()? {
+                if !status.success() {
+                    return Err(io::Error::other("revocation packet probe failed"));
+                }
+                self.verified.set(true);
+                println!("REA_ENROLLED_FLOWS_REVOKED");
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err(io::Error::other("revocation probe timed out"))
+    }
+}
+
+impl SessionDriver for CheckedSession {
+    fn execute(&mut self, step: Step, rules: Option<&str>) -> io::Result<()> {
+        let result = self.inner.execute(step, rules);
+        match step {
+            Step::LaunchUnprivileged if result.is_ok() => self.start_packets(),
+            Step::BlockTraffic => {
+                let checked = result.and_then(|()| self.verify_block());
+                self.client = None;
+                self.server = None;
+                checked
+            }
+            _ => result,
+        }
+    }
+
+    fn disconnect(&mut self) -> io::Result<()> {
+        self.inner.disconnect()
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        self.client = None;
+        self.server = None;
+        self.inner.stop()
+    }
 }
 
 fn main() -> io::Result<()> {
@@ -120,7 +210,15 @@ fn main() -> io::Result<()> {
     {
         return Err(io::Error::other("unexpected other grant"));
     }
-    let driver = FixtureSession::new(grant.clone())?;
+    let verified = std::rc::Rc::new(std::cell::Cell::new(false));
+    let driver = CheckedSession {
+        inner: FixtureSession::new(grant.clone())?,
+        reader: app.uid,
+        other: other.uid,
+        server: None,
+        client: None,
+        verified: verified.clone(),
+    };
     let backend = RegistryBackend::new(driver, base.to_owned(), app, admin, daemon)?;
     let mut supervisor = Supervisor::new(backend, app, Some(app.uid), &grant)
         .ok_or_else(|| io::Error::other("supervisor rejected grant"))?;
@@ -129,11 +227,6 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("fixture session activation failed"));
     }
     println!("REA_ENROLLED_SESSION_RUNNING");
-    if let Err(error) = packet_test(app.uid, other.uid) {
-        let _ = supervisor.revoke();
-        return Err(error);
-    }
-    println!("REA_ENROLLED_PACKET_UID_OK");
     // Simulate a committed administrative revoke while holding the same lock.
     // Never invoke a second locking process from this transaction.
     if let Err(error) = fs::remove_file(base.join("network-grants/netreader")) {
@@ -143,6 +236,9 @@ fn main() -> io::Result<()> {
     if supervisor.reconcile() != Outcome::Closed {
         let _ = supervisor.recover_quarantine();
         return Err(io::Error::other("revoked session not closed"));
+    }
+    if !verified.get() {
+        return Err(io::Error::other("firewall boundary was not verified"));
     }
     println!("REA_ENROLLED_SESSION_REVOKED");
     if NetworkRegistry::reload_authorization(base, &app.id, Some(app.uid), admin, daemon).is_ok() {
