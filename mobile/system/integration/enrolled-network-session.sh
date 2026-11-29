@@ -45,7 +45,9 @@ recover() (
     [ -z "$(ip netns list)" ]
     [ "$(ip -o link show | wc -l)" -eq 1 ]
 )
-if /rea-enrolled-network-session "$(id -u rea-admin)" "$(id -u rea-core)"; then
+# Bound supervisor execution. timeout owns the direct child; recovery
+# deliberately does not assume all descendants belong to its process group.
+if timeout -k 5 90 /rea-enrolled-network-session "$(id -u rea-admin)" "$(id -u rea-core)"; then
     recover
 else
     # A failed test remains failed even if resources were recovered.
@@ -68,6 +70,40 @@ fi
 )
 recover
 echo REA_ENROLLED_RECOVERY_OK
+# Crash injection: a separate process acquires the lock, creates a
+# disconnected namespace pair, enables both links and is killed.
+# The parent observes the child exit before attempting recovery.
+ready=$(mktemp /run/rea-recovery-ready.XXXXXX)
+trap 'rm -f -- "$ready"' EXIT
+(
+    exec 9>/run/rea-network-fixture.lock
+    flock -n 9
+    ip netns add rea-driver-client
+    ip netns add rea-driver-server
+    ip -n rea-driver-client link add rea-client type veth peer name rea-server netns rea-driver-server
+    ip -n rea-driver-client link set rea-client up
+    ip -n rea-driver-server link set rea-server up
+    printf 'ready\n' > "$ready"
+    exec sleep 60
+) &
+owner=$!
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if grep -Fxq ready "$ready"; then break; fi
+    if ! kill -0 "$owner" 2>/dev/null; then break; fi
+    sleep 1
+done
+if ! grep -Fxq ready "$ready"; then
+    kill -KILL "$owner" 2>/dev/null || :
+    wait "$owner" 2>/dev/null || :
+    recover || :
+    exit 1
+fi
+kill -KILL "$owner"
+if wait "$owner" 2>/dev/null; then exit 1; fi
+recover
+rm -f -- "$ready"
+trap - EXIT
+echo REA_ENROLLED_OWNER_CRASH_RECOVERED
 [ ! -e /etc/rea-core/network-grants/netreader ]
 [ -z "$(ip netns list)" ]
 [ "$(ip -o link show | wc -l)" -eq 1 ]
