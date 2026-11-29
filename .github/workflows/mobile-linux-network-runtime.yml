@@ -7,12 +7,14 @@ on:
       - "mobile/system/integration/network-*"
       - "mobile/system/integration/application-network-*"
       - "mobile/system/rea-policy/**"
+      - "mobile/system/rea-config/**"
       - "mobile/system/Cargo.lock"
       - "mobile/system/Cargo.toml"
       - "mobile/system/rust-toolchain.toml"
       - "experiments/mobile-linux/build-plan.mjs"
       - "experiments/mobile-linux/build-executor.mjs"
       - "experiments/mobile-linux/persistent/**"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -32,7 +34,9 @@ jobs:
         working-directory: mobile/system
         run: |
           rustup show
-          cargo test --locked -p rea-policy
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
       - name: Install host prerequisites
         run: |
           sudo apt-get update
@@ -83,7 +87,7 @@ jobs:
       - name: Build isolated network guest and execute acceptance
         run: |
           root="$RUNNER_TEMP/rea-network"
-          node --test mobile/system/integration/network-kernel.test.mjs experiments/mobile-linux/persistent.test.mjs
+          node --test mobile/system/integration/network-kernel.test.mjs mobile/system/integration/network-boot.test.mjs experiments/mobile-linux/persistent.test.mjs
           node mobile/system/integration/network-build.mjs --execute "$root/input.json" "$root/kernel" "$root/kernel.tar.gz" "$REA_DEBIAN_KEYRING" "$root/output"
       - name: Preserve evidence
         if: always()
