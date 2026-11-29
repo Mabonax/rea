@@ -217,10 +217,92 @@ done
 recover "$session"
 if wait "$contained" 2>/dev/null; then exit 1; fi
 [ ! -e "$cgbase/$session" ]
-rmdir "$cgbase"
-umount "$cgroot"
 echo REA_ENROLLED_CGROUP_OK
 echo REA_ENROLLED_RESOURCE_LIMITS_OK
+# Fresh group per resource test; the recovery parent stays outside it.
+run_limited() {
+    timeout -k 2 15 sh -c '
+        printf "%s\n" "$$" > "$1/cgroup.procs" || exit 1
+        shift
+        exec /usr/bin/python3 -c "$1"
+    ' sh "$cgbase/$session" "$1"
+}
+counter() {
+    awk -v key="$2" '$1 == key { print $2; found=1 } END { if (!found) exit 1 }' "$1"
+}
+# CPU: require a kernel throttle counter increase, not merely elapsed time.
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+configure_group "$session"
+before=$(counter "$cgbase/$session/cpu.stat" nr_throttled)
+if ! run_limited '
+import time
+end=time.monotonic()+2
+while time.monotonic()<end:
+    pass
+'; then
+    recover "$session" || :
+    exit 1
+fi
+after=$(counter "$cgbase/$session/cpu.stat" nr_throttled)
+[ "$after" -gt "$before" ] || { recover "$session" || :; exit 1; }
+recover "$session"
+echo REA_ENROLLED_CPU_THROTTLED
+# PIDs: a bounded thread allocation must reach EAGAIN at the task ceiling.
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+configure_group "$session"
+before=$(counter "$cgbase/$session/pids.events" max)
+if ! run_limited '
+import threading
+event=threading.Event()
+threads=[]
+denied=False
+try:
+    for i in range(40):
+        t=threading.Thread(target=event.wait,args=(5,))
+        try:
+            t.start()
+        except RuntimeError:
+            denied=True
+            break
+        threads.append(t)
+    assert denied and 1<=len(threads)<=31
+finally:
+    event.set()
+    for t in threads:
+        t.join()
+'; then
+    recover "$session" || :
+    exit 1
+fi
+after=$(counter "$cgbase/$session/pids.events" max)
+[ "$after" -gt "$before" ] || { recover "$session" || :; exit 1; }
+recover "$session"
+echo REA_ENROLLED_PIDS_DENIED
+# Memory: require a cgroup-local OOM kill. Never allocate outside this group.
+session=$(cat /proc/sys/kernel/random/uuid)
+write_intent "$session"
+configure_group "$session"
+before=$(counter "$cgbase/$session/memory.events" oom_kill)
+status=0
+run_limited '
+blocks=[]
+for i in range(48):
+    block=bytearray(4*1024*1024)
+    for page in range(0,len(block),4096):
+        block[page]=1
+    blocks.append(block)
+' || status=$?
+after=$(counter "$cgbase/$session/memory.events" oom_kill)
+if [ "$status" -ne 137 ] || [ "$after" -le "$before" ]; then
+    recover "$session" || :
+    exit 1
+fi
+recover "$session"
+echo REA_ENROLLED_MEMORY_OOM_OK
+rmdir "$cgbase"
+umount "$cgroot"
 [ ! -e /etc/rea-core/network-grants/netreader ]
 [ -z "$(ip netns list)" ]
 [ "$(ip -o link show | wc -l)" -eq 1 ]
