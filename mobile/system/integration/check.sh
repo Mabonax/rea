@@ -72,6 +72,14 @@ case " $(cat /proc/cmdline) " in
     runuser -u rea-app-reader -- rea-mobile --json app status | grep -Fq '"id":"reader"'
     reject AccessDenied runuser -u rea-app-other -- rea-mobile app status
     admin app list | grep -Fq '"status_read":false'
+    step=network-grant-persistence
+    [ "$(stat -c '%u:%a:%h' /etc/rea-core/network-grants/reader)" = '0:600:1' ]
+    read -r uid generation < /etc/rea-core/apps/reader
+    grep -Fxq "$uid $generation 10.77.20.2 8443 connect-tcp" /etc/rea-core/network-grants/reader
+    [ ! -e /etc/rea-core/network-grants/other ]
+    rea-networkctl revoke reader
+    [ ! -e /etc/rea-core/network-grants/reader ]
+    emit REA_NETWORK_GRANTS_PERSISTED
     step=launcher-reboot
     [ ! -e /var/lib/rea-app-reader/result ]
     rea-appctl start reader
@@ -181,6 +189,25 @@ reject AccessDenied app app grant reader app.status.read
 if rea-enroll-app add ../escape; then exit 1; fi
 rea-enroll-app add reader
 rea-enroll-app add other
+step=network-grant-administration
+grants=/etc/rea-core/network-grants
+[ "$(stat -c '%u:%a' "$grants")" = '0:700' ]
+[ -z "$(ls -A "$grants")" ]
+if runuser -u rea-app-reader -- rea-networkctl grant reader 10.77.20.2 8443; then exit 1; fi
+if rea-networkctl grant absent 10.77.20.2 8443; then exit 1; fi
+if rea-networkctl grant reader 10.77.20.255 8443; then exit 1; fi
+if rea-networkctl grant reader 10.77.20.2 65536; then exit 1; fi
+rea-networkctl grant reader 10.77.20.2 8443
+read -r uid generation < /etc/rea-core/apps/reader
+grep -Fxq "$uid $generation 10.77.20.2 8443 connect-tcp" "$grants/reader"
+[ "$(stat -c '%u:%a:%h' "$grants/reader")" = '0:600:1' ]
+if runuser -u rea-app-reader -- test -r "$grants/reader"; then exit 1; fi
+rea-networkctl grant reader 10.77.20.3 8444
+grep -Fxq "$uid $generation 10.77.20.3 8444 connect-tcp" "$grants/reader"
+rea-networkctl grant other 10.77.20.2 8443
+rea-networkctl revoke other
+rea-networkctl revoke other
+[ ! -e "$grants/other" ]
 step=application-duplicate
 enrollment_before=$(sha256sum /etc/rea-core/apps/reader)
 if rea-enroll-app add reader; then exit 1; fi
@@ -203,6 +230,7 @@ admin app revoke other app.status.read
 reject AccessDenied runuser -u rea-app-other -- rea-mobile app status
 step=application-reenrollment
 rea-enroll-app remove reader
+[ ! -e "$grants/reader" ]
 reject AccessDenied runuser -u rea-app-reader -- rea-mobile app status
 rea-enroll-app add reader
 reject AccessDenied runuser -u rea-app-reader -- rea-mobile app status
@@ -211,6 +239,7 @@ journalctl --sync
 journalctl -b -u rea-core.service -o cat --no-pager |
   grep -E '"event_id":"permission\.(granted|revoked)"' > /dev/ttyAMA0
 emit REA_APP_PERMISSIONS_OK
+emit REA_NETWORK_GRANTS_OK
 
 step=launcher-install
 install -d -m 0755 /run/rea-launcher-check
@@ -285,6 +314,7 @@ rea-enroll-app add reader
 admin app grant reader app.status.read
 if rea-appctl start reader; then exit 1; fi
 rea-appctl install reader /run/rea-launcher-check/program
+rea-networkctl grant reader 10.77.20.2 8443
 emit REA_LAUNCHER_OK
 
 step=persist

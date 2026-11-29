@@ -58,7 +58,22 @@ case "$operation" in
         [ ! -L "$retired" ] && [ "$(stat -c '%u:%a' "$retired")" = '0:700' ] || exit 1
         retire "/usr/local/lib/rea-apps/$id/$generation" "$retired/$id-$generation.program"
         retire "/var/lib/rea-app-$id" "$retired/$id-$generation.state"
+        # Same enrollment lock protects the grant registry. Never invoke the
+        # locking networkctl recursively from this transaction.
+        grants="$base/network-grants"
+        if [ -e "$grants" ] || [ -L "$grants" ]; then
+            [ -d "$grants" ] && [ ! -L "$grants" ]
+            [ "$(stat -c '%u:%a' "$grants")" = '0:700' ]
+            grant="$grants/$id"
+            if [ -e "$grant" ] || [ -L "$grant" ]; then
+                [ -f "$grant" ] && [ ! -L "$grant" ]
+                [ "$(stat -c '%u:%a:%h' "$grant")" = '0:600:1' ]
+                rm -- "$grant"
+                sync -f "$grants"
+            fi
+        fi
         rm -- "$record"
+        sync -f "$base/apps"
         # Keep the locked account and UID reserved. Re-enrollment gets a fresh generation.
         ;;
     *) exit 2 ;;

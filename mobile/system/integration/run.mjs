@@ -27,6 +27,7 @@ const logLimit = 4 * 1024 * 1024;
 const guestFiles = [
   "install.sh",
   "rea-enroll-app",
+  "rea-networkctl",
   "rea-appctl",
   "rea-app-run",
   "rea-app@.service",
@@ -272,6 +273,7 @@ async function main() {
           "REA_PHASE17_SERVICE_OK",
           "REA_PHASE17_SECURITY_OK",
           "REA_APP_PERMISSIONS_OK",
+          "REA_NETWORK_GRANTS_OK",
           "REA_LAUNCHER_OK",
           "REA_PHASE17_WRITTEN",
         ],
@@ -281,6 +283,7 @@ async function main() {
         "read",
         [
           "REA_PHASE17_SERVICE_OK",
+          "REA_NETWORK_GRANTS_PERSISTED",
           "REA_LAUNCHER_PERSISTED",
           "REA_APP_PERMISSIONS_PERSISTED",
           "REA_PHASE17_PERSISTED_AND_STOPPED",
