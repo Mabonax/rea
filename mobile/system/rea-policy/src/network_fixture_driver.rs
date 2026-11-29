@@ -208,9 +208,24 @@ impl FixtureTransport {
             return Err(io::Error::other("invalid probe state"));
         }
         let uid = app.uid.to_string();
+        let account = format!("rea-app-{}", app.id);
+        let record = Command::new("/usr/bin/getent")
+            .args(["passwd", &account])
+            .env_clear()
+            .output()?;
+        let record = String::from_utf8(record.stdout).map_err(io::Error::other)?;
+        let fields: Vec<_> = record.trim_end().split(':').collect();
+        if fields.len() != 7 || fields[0] != account || fields[2] != uid {
+            return Err(io::Error::other("invalid enrolled Unix account"));
+        }
+        let gid: u32 = fields[3].parse().map_err(io::Error::other)?;
+        if gid == 0 || gid == u32::MAX {
+            return Err(io::Error::other("invalid enrolled primary group"));
+        }
+        let gid = gid.to_string();
         let child = Command::new("/usr/sbin/ip")
             .args(["netns", "exec", CLIENT, "/usr/bin/setpriv", "--reuid", &uid,
-                "--regid", &uid, "--clear-groups", "--bounding-set=-all",
+                "--regid", &gid, "--clear-groups", "--bounding-set=-all",
                 "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
                 "/usr/bin/sleep", "60"])
             .env_clear()
@@ -231,6 +246,7 @@ impl FixtureTransport {
             if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
                 let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
                 let ids = format!("{uid}\t{uid}\t{uid}\t{uid}");
+                let gids = format!("{gid}\t{gid}\t{gid}\t{gid}");
                 let correct_namespace = fs::metadata(format!("/proc/{pid}/ns/net"))
                     .and_then(|actual| fs::metadata(format!("/run/netns/{CLIENT}"))
                         .map(|expected| {
@@ -239,10 +255,10 @@ impl FixtureTransport {
                         }))
                     .unwrap_or(false);
                 if field("Uid:") == Some(ids.as_str())
-                    && field("Gid:") == Some(ids.as_str())
+                    && field("Gid:") == Some(gids.as_str())
                     && field("Groups:") == Some("")
                     && field("NoNewPrivs:") == Some("1")
-                    && ["CapEff:", "CapBnd:", "CapPrm:", "CapAmb:"].iter().all(|key|
+                    && ["CapEff:", "CapBnd:", "CapPrm:", "CapInh:", "CapAmb:"].iter().all(|key|
                         field(key).is_some_and(|value| !value.is_empty() && value.bytes().all(|b| b == b'0')))
                     && correct_namespace
                 {

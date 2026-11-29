@@ -55,7 +55,7 @@ impl NetworkRegistry {
     /// Valid but stale records cannot authorize any replacement enrollment.
     pub fn load(directory: &Path) -> io::Result<Self> {
         let dir = fs::symlink_metadata(directory)?;
-        if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o022 != 0 {
+        if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o777 != 0o700 {
             return Err(io::Error::other("unsafe network grant directory"));
         }
         let mut result = Self::default();
@@ -76,7 +76,7 @@ impl NetworkRegistry {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(entry.path())?;
             let meta = file.metadata()?;
-            if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || meta.nlink() != 1 {
+            if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 {
                 return Err(io::Error::other("unsafe network grant file"));
             }
             let mut data = String::new();

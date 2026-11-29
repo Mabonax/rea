@@ -48,10 +48,17 @@ export function classifyNetworkBoot(serial, code, failure = null) {
     const markers = ["REA_NETWORK_ENDPOINT_OK", "REA_NETWORK_ESTABLISHED_REVOKED", "REA_NETWORK_NEW_CONNECTION_REVOKED", "REA_NETWORK_FIXTURE_OK", "REA_APP_NETWORK_UID_OK", "REA_APP_NETWORK_STALE_OK", "REA_APP_NETWORK_FIXTURE_OK", "REA_ENROLLED_PACKET_UID_OK", "REA_ENROLLED_SESSION_RUNNING", "REA_ENROLLED_FLOWS_REVOKED", "REA_ENROLLED_SESSION_REVOKED", "REA_ENROLLED_SESSION_FIXTURE_OK", "REA_ENROLLED_RECOVERY_OK", "REA_ENROLLED_OWNER_CRASH_RECOVERED", "REA_ENROLLED_JOURNAL_OK", "REA_ENROLLED_CGROUP_OK", "REA_ENROLLED_RESOURCE_LIMITS_OK", "REA_ENROLLED_CPU_THROTTLED", "REA_ENROLLED_PIDS_DENIED", "REA_ENROLLED_MEMORY_OOM_OK", "REA_ENROLLED_IO_ACCOUNTING_OK", "REA_ENROLLED_CRASH_LIVE_FLOW", "REA_ENROLLED_SUPERVISOR_CRASH_RECOVERED"];
     const indexes = markers.map((marker) => lines.indexOf(marker));
     const marker = indexes.at(-1);
-    const ordered = indexes.every((index, i) => index >= 0 && (i === 0 || index > indexes[i-1]));
+    const ordered = indexes.every((index, i) => index >= 0 && lines.lastIndexOf(markers[i]) === index && (i === 0 || index > indexes[i-1]));
     const resources = resourceEvidence(lines);
+    const counterMarkers = ["REA_ENROLLED_CPU_THROTTLED", "REA_ENROLLED_PIDS_DENIED", "REA_ENROLLED_MEMORY_OOM_OK", "REA_ENROLLED_IO_ACCOUNTING_OK", "REA_ENROLLED_IO_ACCOUNTING_OK"];
+    const counterNames = ["cpu", "pids", "memory", "io_write", "io_read"];
+    const counterOrder = counterNames.every((name, i) => {
+      const index = lines.findIndex(line => line.startsWith("REA_RESOURCE_COUNTER " + name + " "));
+      const previous = i === 0 ? lines.indexOf("REA_ENROLLED_RESOURCE_LIMITS_OK") : lines.findIndex(line => line.startsWith("REA_RESOURCE_COUNTER " + counterNames[i-1] + " "));
+      return index > previous && index < lines.indexOf(counterMarkers[i]);
+    });
     const poweroff = lines.findIndex((line) => line.endsWith("reboot: Power down"));
-    return { accepted: code === 0 && !failure && resources !== null && ordered && poweroff > marker && !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)), exit_code: code, failure, resource_counters: resources, marker_observed: marker >= 0, observed_markers: markers.filter((_, i) => indexes[i] >= 0), graceful_poweroff_observed: poweroff > marker && marker >= 0 };
+    return { accepted: code === 0 && !failure && resources !== null && counterOrder && ordered && poweroff > marker && !lines.some((line) => /Kernel panic - not syncing:|^REA_NETWORK_FAILED/u.test(line)), exit_code: code, failure, resource_counters: resources, marker_observed: marker >= 0, observed_markers: markers.filter((_, i) => indexes[i] >= 0), graceful_poweroff_observed: poweroff > marker && marker >= 0 };
 }
 async function boot(kernel, disk, logPath) {
   const args = persistentQemuArguments({ kernel, disk, network: "off" });

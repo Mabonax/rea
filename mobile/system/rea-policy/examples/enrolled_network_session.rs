@@ -40,11 +40,31 @@ impl Drop for Server {
     }
 }
 
+fn primary_gid(uid: u32) -> io::Result<String> {
+    let output = Command::new("/usr/bin/getent")
+        .args(["passwd", &uid.to_string()])
+        .env_clear()
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("enrolled account missing"));
+    }
+    let record = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    let fields: Vec<_> = record.trim_end().split(':').collect();
+    if fields.len() != 7 || fields[2].parse::<u32>().ok() != Some(uid) {
+        return Err(io::Error::other("invalid enrolled account"));
+    }
+    let gid: u32 = fields[3].parse().map_err(io::Error::other)?;
+    if gid == 0 || gid == u32::MAX {
+        return Err(io::Error::other("invalid primary group"));
+    }
+    Ok(gid.to_string())
+}
+
 fn packet_test(reader: u32, other: u32) -> io::Result<Server> {
     let mut server = Server(
         Command::new("/usr/sbin/ip")
             .args(["netns", "exec", "rea-driver-server", "/usr/bin/python3", "-u", "-c",
-                "import socket\nwith socket.socket() as s:\n s.bind(('10.77.20.2',8443))\n s.listen(4)\n print('ready',flush=True)\n while True:\n  c,_=s.accept()\n  with c:\n   c.sendall(b'rea-enrolled')\n   c.settimeout(10)\n   try:\n    while True:\n     data=c.recv(64)\n     if not data: break\n     c.sendall(data)\n   except (TimeoutError,ConnectionError): pass"])
+                "import socket\nwith socket.socket() as s:\n s.bind(('10.77.20.2',8443))\n s.listen(4)\n print('ready',flush=True)\n while True:\n  c,_=s.accept()\n  with c:\n   c.sendall(b'rea-enrolled')\n   c.settimeout(30)\n   try:\n    while True:\n     data=c.recv(64)\n     if not data: break\n     c.sendall(data)\n   except (TimeoutError,ConnectionError): pass"])
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -71,11 +91,12 @@ fn packet_test(reader: u32, other: u32) -> io::Result<Server> {
         return Err(io::Error::other("fixture server not listening"));
     }
     for (uid, expectation) in [(reader, "allow"), (other, "deny")] {
+        let gid = primary_gid(uid)?;
         let uid = uid.to_string();
         let status = Command::new("/usr/bin/timeout")
             .args(["-k", "2", "8", "/usr/sbin/ip", "netns", "exec",
                 "rea-driver-client", "/usr/bin/setpriv", "--reuid", &uid,
-                "--regid", &uid, "--clear-groups", "--bounding-set=-all",
+                "--regid", &gid, "--clear-groups", "--bounding-set=-all",
                 "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
                 "/usr/bin/python3", "-c",
                 "import os,socket,sys\nassert os.getuid()==int(sys.argv[1]) and os.geteuid()==os.getuid() and not os.getgroups()\ntry:\n with socket.create_connection(('10.77.20.2',8443),timeout=2) as s:\n  assert sys.argv[2]=='allow' and s.recv(64)==b'rea-enrolled'\nexcept TimeoutError:\n assert sys.argv[2]=='deny'",
@@ -104,13 +125,14 @@ struct CheckedSession {
 impl CheckedSession {
     fn start_packets(&mut self) -> io::Result<()> {
         self.server = Some(packet_test(self.reader, self.other)?);
+        let gid = primary_gid(self.reader)?;
         let uid = self.reader.to_string();
         let child = Command::new("/usr/sbin/ip")
             .args(["netns", "exec", "rea-driver-client", "/usr/bin/setpriv",
-                "--reuid", &uid, "--regid", &uid, "--clear-groups",
+                "--reuid", &uid, "--regid", &gid, "--clear-groups",
                 "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                 "--no-new-privs", "/usr/bin/python3", "-u", "-c",
-                "import socket,sys,select\nwith socket.create_connection(('10.77.20.2',8443),timeout=2) as s:\n assert s.recv(64)==b'rea-enrolled'\n s.sendall(b'before')\n assert s.recv(64)==b'before'\n print('ready',flush=True)\n assert select.select([sys.stdin],[],[],10)[0]\n assert sys.stdin.readline().strip()=='revoke'\n s.sendall(b'after')\n try:\n  s.recv(64)\n except TimeoutError: pass\n else: raise AssertionError('established flow not blocked')\n try:\n  socket.create_connection(('10.77.20.2',8443),timeout=2)\n except TimeoutError: pass\n else: raise AssertionError('new connection not blocked')"])
+                "import socket,sys,select\nwith socket.create_connection(('10.77.20.2',8443),timeout=2) as s:\n assert s.recv(64)==b'rea-enrolled'\n s.sendall(b'before')\n assert s.recv(64)==b'before'\n print('ready',flush=True)\n assert select.select([sys.stdin],[],[],30)[0]\n assert sys.stdin.readline().strip()=='revoke'\n s.sendall(b'after')\n try:\n  s.recv(64)\n except TimeoutError: pass\n else: raise AssertionError('established flow not blocked')\n try:\n  socket.create_connection(('10.77.20.2',8443),timeout=2)\n except TimeoutError: pass\n else: raise AssertionError('new connection not blocked')"])
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
