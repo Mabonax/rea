@@ -27,6 +27,33 @@ impl TrustedCaller {
         self.uid
     }
 
+    /// Only use on the server side of a directly accepted local connection.
+    /// The UID is the kernel's connection-time identity, not message data.
+    pub(crate) fn from_socket(socket: &std::os::unix::net::UnixStream) -> Result<Self, Error> {
+        let mut credentials = std::mem::MaybeUninit::<libc::ucred>::uninit();
+        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: the socket is borrowed and the output buffer and length
+        // pointer are valid for getsockopt for the duration of the call.
+        let result = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                credentials.as_mut_ptr().cast(),
+                &mut length,
+            )
+        };
+        if result != 0 || length as usize != std::mem::size_of::<libc::ucred>() {
+            return Err(Error::Denied);
+        }
+        // SAFETY: successful getsockopt returned the complete ucred buffer.
+        let credentials = unsafe { credentials.assume_init() };
+        if credentials.pid <= 0 || credentials.uid == u32::MAX {
+            return Err(Error::Denied);
+        }
+        Ok(Self { uid: credentials.uid })
+    }
+
     #[cfg(test)]
     pub(crate) fn test_peer(uid: u32) -> Self {
         Self { uid }

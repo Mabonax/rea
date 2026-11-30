@@ -29,6 +29,20 @@ impl AuthorizationBroker {
         })
     }
 
+    /// Inspect a request on a directly accepted Unix connection. A future
+    /// listener must own the socket and read the request from that same
+    /// connection; this method does not implement framing or a listener.
+    pub fn inspect_peer(
+        &self,
+        socket: &std::os::unix::net::UnixStream,
+        request: &Request,
+    ) -> Decision {
+        match TrustedCaller::from_socket(socket) {
+            Ok(caller) => self.inspect(request, caller),
+            Err(_) => Decision::Denied,
+        }
+    }
+
     /// The opaque caller must originate from a trusted transport.
     /// No caller-supplied UID or forwarded daemon assertion is accepted.
     pub fn inspect(&self, request: &Request, caller: TrustedCaller) -> Decision {
@@ -113,6 +127,31 @@ mod tests {
         changed = request;
         changed.destination = Ipv4Addr::LOCALHOST;
         assert_eq!(broker.inspect(&changed, peer), Decision::Denied);
+    }
+
+    #[test]
+    fn local_socket_identity_is_kernel_supplied() {
+        let (server, _client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = TrustedCaller::from_socket(&server).unwrap();
+        // SAFETY: geteuid takes no pointers and has no side effects.
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(peer.uid(), uid);
+        let request = request();
+        let app = App {
+            id: request.application.clone(),
+            uid: if uid == 901 { 902 } else { 901 },
+            generation: request.generation.clone(),
+        };
+        let grant = NetworkGrant {
+            enrollment: app.clone(),
+            destination: request.destination,
+            port: request.port,
+            action: request.action,
+        };
+        assert_eq!(
+            broker(Ok((app, grant))).inspect_peer(&server, &request),
+            Decision::Denied
+        );
     }
 
     #[test]
