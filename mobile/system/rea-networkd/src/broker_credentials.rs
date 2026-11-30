@@ -156,6 +156,41 @@ mod tests {
     }
 
     #[test]
+    fn transferred_descriptors_are_rejected_and_closed() {
+        use std::io::Read;
+        let (server, client) = UnixDatagram::pair().unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        enable_credentials(&server).unwrap();
+        // A separate stream pair gives a lifetime-based leak check without
+        // relying on global descriptor counts in parallel tests.
+        let (mut observer, transferred) = UnixStream::pair().unwrap();
+        observer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut byte = [b'x'];
+        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut control = [0usize; 8];
+        // SAFETY: zeroed msghdr is initialized below with live aligned buffers.
+        let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        // SAFETY: control storage is aligned and large enough for one descriptor.
+        unsafe {
+            msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<libc::c_int>() as u32) as usize;
+            let header = libc::CMSG_FIRSTHDR(&msg);
+            assert!(!header.is_null());
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as usize;
+            libc::CMSG_DATA(header).cast::<libc::c_int>().write_unaligned(transferred.as_raw_fd());
+            assert_eq!(libc::sendmsg(client.as_raw_fd(), &msg, libc::MSG_NOSIGNAL), 1);
+        }
+        drop(transferred);
+        assert!(receive(&server).is_err());
+        // EOF proves no received copy of the transferred endpoint remains.
+        assert_eq!(observer.read(&mut byte).unwrap(), 0);
+    }
+
+    #[test]
     fn stream_sockets_are_not_record_transports() {
         let (server, _client) = UnixStream::pair().unwrap();
         assert!(receive(&server).is_err());

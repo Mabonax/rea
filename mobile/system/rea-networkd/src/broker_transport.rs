@@ -125,6 +125,44 @@ mod tests {
     }
 
     #[test]
+    fn stalled_client_is_bounded() {
+        let (server, _client) = pair();
+        broker_credentials::enable_credentials(&server).unwrap();
+        let broker = AuthorizationBroker::host(1000, 999).unwrap();
+        let start = std::time::Instant::now();
+        let error = serve_once(server, &broker).unwrap_err();
+        assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn different_process_on_inherited_connection_is_denied() {
+        use std::os::unix::process::CommandExt;
+        let (server, client) = pair();
+        broker_credentials::enable_credentials(&server).unwrap();
+        let parent = connection_peer(&server).unwrap();
+        // Use a child shell to write one valid record on an inherited
+        // descriptor. This is an actual different PID, even at the same UID.
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", r#"printf '%s' '{"version":1,"operation":"inspect_tcp","application":"reader","generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","destination":"10.77.20.2","port":8443}'"#]);
+        let fd = client.as_raw_fd();
+        // SAFETY: pre_exec performs only an async-signal-safe dup2.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(fd, libc::STDOUT_FILENO) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        assert_ne!(child.id(), parent.pid as u32);
+        assert!(child.wait().unwrap().success());
+        let broker = AuthorizationBroker::host(1000, 999).unwrap();
+        assert_eq!(serve_once(server, &broker).unwrap(), Decision::Denied);
+    }
+
+    #[test]
     fn absent_message_credentials_fail_closed() {
         let (server, client) = pair();
         let request = b"request";
