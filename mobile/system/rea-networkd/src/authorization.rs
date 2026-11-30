@@ -54,6 +54,11 @@ impl TrustedCaller {
         Ok(Self { uid: credentials.uid })
     }
 
+    /// Only the broker transport may construct this from a verified record.
+    pub(crate) fn from_verified_record(uid: u32) -> Self {
+        Self { uid }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_peer(uid: u32) -> Self {
         Self { uid }
