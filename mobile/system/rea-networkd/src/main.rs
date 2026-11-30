@@ -36,6 +36,12 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
     // Publish only after offline initialization. Withdraw before shutdown.
     let connection = if mode == "--offline-dbus" {
         let admin_uid = std::env::var("REA_ADMIN_UID")?.parse::<u32>()?;
+        // Offline bus service must never execute with root privileges or
+        // share the administrator's identity. The system bus restricts ownership.
+        let daemon_uid = unsafe { libc::geteuid() };
+        if daemon_uid == 0 || daemon_uid == admin_uid {
+            return Err(Error::Configuration.into());
+        }
         let status = rea_networkd::dbus::NetworkStatus::new(admin_uid)?;
         Some(zruntime::block_on(
             zbus::connection::Builder::system()
