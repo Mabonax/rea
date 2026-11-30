@@ -1,5 +1,6 @@
 mod authorization;
 mod backend;
+pub mod broker;
 mod configuration;
 pub mod dbus;
 mod service;
