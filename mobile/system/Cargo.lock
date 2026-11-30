@@ -262,6 +262,8 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "zbus",
+ "zruntime",
 ]
 
 [[package]]

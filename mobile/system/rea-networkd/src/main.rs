@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr, fs::OpenOptions, io, os::unix::fs::OpenOptionsExt, path::Path, process::ExitCode,
 };
 
-const USAGE: &str = "usage: rea-networkd --version | (--check-config | --offline) [--config PATH]";
+const USAGE: &str = "usage: rea-networkd --version | (--check-config | --offline | --offline-dbus) [--config PATH]";
 
 fn load(path: Option<&Path>) -> Result<Config, Error> {
     let Some(path) = path else {
@@ -33,9 +33,23 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
     let mut signals = Signals::new([SIGINT, SIGTERM])?;
     let mut service = Service::offline(config, BootScope::local()?, |event| event.journal());
     service.start()?;
+    // Publish only after offline initialization. Withdraw before shutdown.
+    let connection = if mode == "--offline-dbus" {
+        let admin_uid = std::env::var("REA_ADMIN_UID")?.parse::<u32>()?;
+        let status = rea_networkd::dbus::NetworkStatus::new(admin_uid)?;
+        Some(zruntime::block_on(
+            zbus::connection::Builder::system()
+                .serve_at(rea_networkd::dbus::PATH, status)
+                .name(rea_networkd::dbus::BUS_NAME)
+                .build(),
+        )?)
+    } else {
+        None
+    };
     if signals.forever().next().is_none() {
         return Err(io::Error::other("signal iterator stopped").into());
     }
+    drop(connection);
     service.begin_shutdown()?;
     service.finish_shutdown()?;
     Ok(())
@@ -48,9 +62,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (mode, path) = match args.as_slice() {
-        [mode] if matches!(mode.to_str(), Some("--offline" | "--check-config")) => (mode, None),
+        [mode] if matches!(mode.to_str(), Some("--offline" | "--check-config" | "--offline-dbus")) => (mode, None),
         [mode, flag, path]
-            if matches!(mode.to_str(), Some("--offline" | "--check-config"))
+            if matches!(mode.to_str(), Some("--offline" | "--check-config" | "--offline-dbus"))
                 && flag == "--config" =>
         {
             (mode, Some(Path::new(path)))

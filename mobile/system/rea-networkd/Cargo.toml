@@ -12,3 +12,6 @@ serde_json.workspace = true
 signal-hook = "=0.3.18"
 rea-policy = { path = "../rea-policy" }
 rea-audit = { path = "../rea-audit" }
+
+zbus.workspace = true
+zruntime.workspace = true

@@ -1,6 +1,7 @@
 mod authorization;
 mod backend;
 mod configuration;
+pub mod dbus;
 mod service;
 
 pub use authorization::{Request, TrustedCaller};
