@@ -33,6 +33,7 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
     let mut signals = Signals::new([SIGINT, SIGTERM])?;
     let mut service = Service::offline(config, BootScope::local()?, |event| event.journal());
     service.start()?;
+    let publisher = rea_networkd::dbus::StatusPublisher::new(&service);
     // Publish only after offline initialization. Withdraw before shutdown.
     let connection = if mode == "--offline-dbus" {
         let admin_uid = std::env::var("REA_ADMIN_UID")?.parse::<u32>()?;
@@ -42,7 +43,7 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
         if daemon_uid == 0 || daemon_uid == admin_uid {
             return Err(Error::Configuration.into());
         }
-        let status = rea_networkd::dbus::NetworkStatus::new(admin_uid)?;
+        let status = rea_networkd::dbus::NetworkStatus::new(admin_uid, publisher.clone())?;
         Some(zruntime::block_on(
             zbus::connection::Builder::system()
                 .serve_at(rea_networkd::dbus::PATH, status)
@@ -55,9 +56,11 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
     if signals.forever().next().is_none() {
         return Err(io::Error::other("signal iterator stopped").into());
     }
-    drop(connection);
     service.begin_shutdown()?;
+    publisher.publish(&service)?;
+    drop(connection);
     service.finish_shutdown()?;
+    publisher.publish(&service)?;
     Ok(())
 }
 
