@@ -1,6 +1,7 @@
 //! Initial read-only system-bus boundary. No session mutation or kernel access.
 use crate::{Service, ServiceState, Telemetry};
-use std::sync::{Arc, RwLock};
+use rea_policy::enrollment::Enrollments;
+use std::{path::Path, sync::{Arc, RwLock}};
 use zbus::{Connection, fdo, message::Header, names::BusName};
 
 pub const BUS_NAME: &str = "org.realinux.Mobile1.Network";
@@ -55,15 +56,21 @@ fn state_name(state: ServiceState) -> &'static str {
 
 pub struct NetworkStatus {
     admin_uid: u32,
+    daemon_uid: u32,
     publisher: StatusPublisher,
 }
 
 impl NetworkStatus {
-    pub fn new(admin_uid: u32, publisher: StatusPublisher) -> Result<Self, crate::Error> {
-        if admin_uid == 0 || admin_uid == u32::MAX {
+    pub fn new(admin_uid: u32, daemon_uid: u32, publisher: StatusPublisher) -> Result<Self, crate::Error> {
+        if admin_uid == daemon_uid || [admin_uid, daemon_uid].iter().any(|&uid| uid == 0 || uid == u32::MAX) {
             return Err(crate::Error::Configuration);
         }
-        Ok(Self { admin_uid, publisher })
+        Ok(Self { admin_uid, daemon_uid, publisher })
+    }
+
+    fn application_uid(&self, uid: Option<u32>) -> fdo::Result<u32> {
+        uid.filter(|uid| ![0, u32::MAX, self.admin_uid, self.daemon_uid].contains(uid))
+            .ok_or_else(application_denied)
     }
 
     fn require_admin(&self, uid: Option<u32>) -> fdo::Result<()> {
@@ -73,6 +80,11 @@ impl NetworkStatus {
         rea_audit::record_component("rea-networkd", "ipc.denied", &[]);
         Err(fdo::Error::AccessDenied("network status requires administrator".into()))
     }
+}
+
+fn application_denied() -> fdo::Error {
+    rea_audit::record_component("rea-networkd", "ipc.application_denied", &[]);
+    fdo::Error::AccessDenied("application status unavailable".into())
 }
 
 async fn verified_uid(connection: &Connection, header: &Header<'_>) -> Option<u32> {
@@ -104,6 +116,27 @@ impl NetworkStatus {
         }
         Ok(capabilities)
     }
+    /// An enrollment observation only. The unprivileged daemon cannot read
+    /// root-only network grants or acquire the administrative enrollment lock.
+    /// Never use this observation as a grant or session authorization.
+    async fn get_my_network_status(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<(String, String, bool)> {
+        let uid = self.application_uid(verified_uid(connection, &header).await)?;
+        if self.publisher.read()?.state != ServiceState::ReadyOffline {
+            return Err(application_denied());
+        }
+        let enrollments = Enrollments::load(
+            Path::new("/etc/rea-core/apps"), self.admin_uid, self.daemon_uid,
+        ).map_err(|_| application_denied())?;
+        let app = enrollments.for_uid(uid).ok_or_else(application_denied)?;
+        // The only permission result exposed here is the effective offline
+        // activation capability. No root grant existence or endpoint leaks.
+        Ok((app.id.clone(), "grant_unavailable".into(), false))
+    }
+
     /// Counts are service-owned; no simulated or measured kernel samples are
     /// exposed by this offline transport.
     async fn get_telemetry(
@@ -164,10 +197,14 @@ mod tests {
     fn only_configured_nonroot_admin_is_allowed() {
         let service = service();
         let publisher = StatusPublisher::new(&service);
-        assert!(NetworkStatus::new(0, publisher.clone()).is_err());
-        assert!(NetworkStatus::new(u32::MAX, publisher.clone()).is_err());
-        let status = NetworkStatus::new(1000, publisher).unwrap();
+        assert!(NetworkStatus::new(0, 999, publisher.clone()).is_err());
+        assert!(NetworkStatus::new(u32::MAX, 999, publisher.clone()).is_err());
+        let status = NetworkStatus::new(1000, 999, publisher).unwrap();
         assert!(status.require_admin(Some(1000)).is_ok());
+        assert_eq!(status.application_uid(Some(901)).unwrap(), 901);
+        for uid in [None, Some(0), Some(999), Some(1000), Some(u32::MAX)] {
+            assert!(status.application_uid(uid).is_err());
+        }
         for uid in [None, Some(0), Some(999), Some(u32::MAX)] {
             assert!(status.require_admin(uid).is_err());
         }

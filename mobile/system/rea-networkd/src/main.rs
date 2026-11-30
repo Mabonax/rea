@@ -43,7 +43,7 @@ fn run(mode: &OsStr, path: Option<&Path>) -> Result<(), Box<dyn std::error::Erro
         if daemon_uid == 0 || daemon_uid == admin_uid {
             return Err(Error::Configuration.into());
         }
-        let status = rea_networkd::dbus::NetworkStatus::new(admin_uid, publisher.clone())?;
+        let status = rea_networkd::dbus::NetworkStatus::new(admin_uid, daemon_uid, publisher.clone())?;
         Some(zruntime::block_on(
             zbus::connection::Builder::system()
                 .serve_at(rea_networkd::dbus::PATH, status)
