@@ -102,12 +102,12 @@ mod tests {
     use crate::{Error, authorization::Registry};
     use rea_policy::{enrollment::App, network::NetworkGrant};
 
-    struct CountingRegistry(Rc<Cell<usize>>);
+    struct CountingRegistry(Rc<Cell<usize>>, Option<NetworkGrant>);
 
     impl Registry for CountingRegistry {
         fn reload(&self, _app: &str, _uid: u32) -> Result<(App, NetworkGrant), Error> {
             self.0.set(self.0.get() + 1);
-            Err(Error::Registry)
+            self.1.clone().map(|grant| (grant.enrollment.clone(), grant)).ok_or(Error::Registry)
         }
     }
 
@@ -120,6 +120,72 @@ mod tests {
         }, 0);
         // SAFETY: socketpair succeeded and each descriptor is owned once.
         unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
+    const VALID: &str = r#"{"version":1,"operation":"inspect_tcp","application":"reader","generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","destination":"10.77.20.2","port":8443}"#;
+
+    fn send_record(client: &OwnedFd, bytes: &[u8]) {
+        // SAFETY: the borrowed buffer is valid for the duration of send.
+        assert_eq!(unsafe {
+            libc::send(client.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL)
+        }, bytes.len() as isize);
+    }
+
+    #[test]
+    fn exact_grant_over_socket_and_one_lookup_per_connection() {
+        let (server, client) = pair();
+        broker_credentials::enable_credentials(&server).unwrap();
+        let peer = connection_peer(&server).unwrap();
+        let request = broker_protocol::parse(VALID.as_bytes()).unwrap();
+        // Select fixture-only reserved UIDs distinct from the actual caller.
+        let reserved: Vec<u32> = (1..=3).filter(|uid| *uid != peer.uid).take(2).collect();
+        let grant = NetworkGrant {
+            enrollment: App {
+                id: request.application,
+                uid: peer.uid,
+                generation: request.generation,
+            },
+            destination: request.destination,
+            port: request.port,
+            action: request.action,
+        };
+        let calls = Rc::new(Cell::new(0));
+        let broker = AuthorizationBroker::test_registry(
+            Box::new(CountingRegistry(calls.clone(), Some(grant))),
+            reserved[0], reserved[1],
+        );
+        send_record(&client, VALID.as_bytes());
+        send_record(&client, VALID.as_bytes());
+        // Root must remain denied even if the fixture claims an exact grant.
+        let expected = if peer.uid == 0 { Decision::Denied } else { Decision::GrantMatches };
+        assert_eq!(serve_once(server, &broker).unwrap(), expected);
+        assert_eq!(calls.get(), if peer.uid == 0 { 0 } else { 1 });
+        let mut reply = [0u8; 128];
+        // SAFETY: reply is writable and recv is nonblocking.
+        let size = unsafe {
+            libc::recv(client.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), libc::MSG_DONTWAIT)
+        };
+        assert!(size > 0);
+        assert_eq!(&reply[..size as usize], broker_protocol::response(expected));
+        // The second queued request must not receive another response.
+        // Closing a socket with unread input may yield ECONNRESET or EOF.
+        let second = unsafe {
+            libc::recv(client.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), libc::MSG_DONTWAIT)
+        };
+        assert!(second == 0 || (second < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECONNRESET)));
+    }
+
+    #[test]
+    fn disconnected_client_fails_closed_without_registry_access() {
+        let (server, client) = pair();
+        broker_credentials::enable_credentials(&server).unwrap();
+        drop(client);
+        let calls = Rc::new(Cell::new(0));
+        let broker = AuthorizationBroker::test_registry(
+            Box::new(CountingRegistry(calls.clone(), None)), 1000, 999,
+        );
+        assert!(serve_once(server, &broker).is_err());
+        assert_eq!(calls.get(), 0);
     }
 
     #[test]
@@ -180,7 +246,7 @@ mod tests {
         assert!(child.wait().unwrap().success());
         let calls = Rc::new(Cell::new(0));
         let broker = AuthorizationBroker::test_registry(
-            Box::new(CountingRegistry(calls.clone())), 1000, 999,
+            Box::new(CountingRegistry(calls.clone(), None)), 1000, 999,
         );
         assert_eq!(serve_once(server, &broker).unwrap(), Decision::Denied);
         assert_eq!(calls.get(), 0, "mismatched peer must not reach registry");
