@@ -28,7 +28,19 @@ jobs:
           test "$(id -u)" -ne 0
           cargo test --locked --workspace
       - name: Broker positive control
-        run: cargo test --locked -p rea-networkd broker_transport::tests::exact_grant_over_socket_and_one_lookup_per_connection -- --exact --nocapture
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          cargo test --locked -p rea-networkd --lib broker_transport::tests::exact_grant_over_socket_and_one_lookup_per_connection -- --exact --nocapture 2>&1 | tee broker-positive-control.log
+          grep -F 'test broker_transport::tests::exact_grant_over_socket_and_one_lookup_per_connection ... ok' broker-positive-control.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' broker-positive-control.log
+      - name: Preserve broker test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-linux-broker-positive-control
+          path: mobile/system/broker-positive-control.log
+          if-no-files-found: warn
   arm64:
     runs-on: ubuntu-latest
     timeout-minutes: 15
