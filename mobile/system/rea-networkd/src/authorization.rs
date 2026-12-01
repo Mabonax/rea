@@ -27,6 +27,7 @@ impl TrustedCaller {
         self.uid
     }
 
+    #[cfg(test)]
     /// Only use on the server side of a directly accepted local connection.
     /// The UID is the kernel's connection-time identity, not message data.
     pub(crate) fn from_socket(socket: &std::os::unix::net::UnixStream) -> Result<Self, Error> {

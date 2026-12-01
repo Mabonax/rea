@@ -13,6 +13,15 @@ fn denied() -> io::Error {
 
 fn connection_peer(socket: &OwnedFd) -> io::Result<Peer> {
     let fd = socket.as_raw_fd();
+    let mut domain: libc::c_int = 0;
+    let mut domain_len = mem::size_of_val(&domain) as libc::socklen_t;
+    // SAFETY: both outputs are live and correctly sized.
+    if unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN,
+            (&mut domain as *mut libc::c_int).cast(), &mut domain_len)
+    } != 0 || domain_len as usize != mem::size_of_val(&domain) || domain != libc::AF_UNIX {
+        return Err(denied());
+    }
     let mut kind: libc::c_int = 0;
     let mut len = mem::size_of_val(&kind) as libc::socklen_t;
     // SAFETY: both output pointers refer to live writable storage.
@@ -89,7 +98,18 @@ pub fn serve_once(socket: OwnedFd, broker: &AuthorizationBroker) -> io::Result<D
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::FromRawFd;
+    use std::{cell::Cell, os::fd::FromRawFd, rc::Rc};
+    use crate::{Error, authorization::Registry};
+    use rea_policy::{enrollment::App, network::NetworkGrant};
+
+    struct CountingRegistry(Rc<Cell<usize>>);
+
+    impl Registry for CountingRegistry {
+        fn reload(&self, _app: &str, _uid: u32) -> Result<(App, NetworkGrant), Error> {
+            self.0.set(self.0.get() + 1);
+            Err(Error::Registry)
+        }
+    }
 
     fn pair() -> (OwnedFd, OwnedFd) {
         let mut fds = [-1; 2];
@@ -158,8 +178,12 @@ mod tests {
         let mut child = command.spawn().unwrap();
         assert_ne!(child.id(), parent.pid as u32);
         assert!(child.wait().unwrap().success());
-        let broker = AuthorizationBroker::host(1000, 999).unwrap();
+        let calls = Rc::new(Cell::new(0));
+        let broker = AuthorizationBroker::test_registry(
+            Box::new(CountingRegistry(calls.clone())), 1000, 999,
+        );
         assert_eq!(serve_once(server, &broker).unwrap(), Decision::Denied);
+        assert_eq!(calls.get(), 0, "mismatched peer must not reach registry");
     }
 
     #[test]

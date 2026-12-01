@@ -29,6 +29,7 @@ impl AuthorizationBroker {
         })
     }
 
+    #[cfg(test)]
     /// Inspect a request on a directly accepted Unix connection. A future
     /// listener must own the socket and read the request from that same
     /// connection; this method does not implement framing or a listener.
@@ -41,6 +42,11 @@ impl AuthorizationBroker {
             Ok(caller) => self.inspect(request, caller),
             Err(_) => Decision::Denied,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_registry(registry: Box<dyn Registry>, admin_uid: u32, daemon_uid: u32) -> Self {
+        Self { registry, admin_uid, daemon_uid }
     }
 
     /// The opaque caller must originate from a trusted transport.
