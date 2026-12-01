@@ -22,7 +22,13 @@ jobs:
       - run: rustup show
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - name: Verify nonroot runner and run workspace tests
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          cargo test --locked --workspace
+      - name: Broker positive control
+        run: cargo test --locked -p rea-networkd broker_transport::tests::exact_grant_over_socket_and_one_lookup_per_connection -- --exact --nocapture
   arm64:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,8 +45,18 @@ jobs:
       - name: Verify ARM64 static ELF files
         run: |
           set -eu
-          for name in rea-core rea-mobile; do
+          for name in rea-core rea-mobile rea-networkd; do
             aarch64-linux-gnu-readelf -h -l -d "target/aarch64-unknown-linux-gnu/release/$name" > "$name.elf"
             grep -E 'Machine:[[:space:]]+AArch64' "$name.elf"
             if grep -E 'INTERP|\(NEEDED\)' "$name.elf"; then exit 1; fi
           done
+          sha256sum target/aarch64-unknown-linux-gnu/release/{rea-core,rea-mobile,rea-networkd} > arm64-sha256.txt
+      - name: Preserve ARM64 ELF evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-linux-rust-arm64-evidence
+          path: |
+            mobile/system/*.elf
+            mobile/system/arm64-sha256.txt
+          if-no-files-found: warn
