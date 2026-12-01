@@ -9,6 +9,9 @@ pub struct Peer {
     pub gid: libc::gid_t,
 }
 
+// Linux UAPI SCM_PIDFD (since Linux 6.5). Kept local for libc portability.
+const SCM_PIDFD_LINUX: libc::c_int = 0x04;
+
 pub struct Record {
     pub peer: Peer,
     pub bytes: Vec<u8>,
@@ -40,6 +43,15 @@ pub fn enable_credentials(socket: &impl AsRawFd) -> io::Result<()> {
 /// The caller supplies a socket with a bounded read deadline.
 pub fn receive(socket: &impl AsRawFd) -> io::Result<Record> {
     let fd = socket.as_raw_fd();
+    let mut domain: libc::c_int = 0;
+    let mut domain_len = mem::size_of_val(&domain) as libc::socklen_t;
+    // SAFETY: getsockopt writes only to the live integer and length.
+    if unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN,
+            (&mut domain as *mut libc::c_int).cast(), &mut domain_len)
+    } != 0 || domain_len as usize != mem::size_of_val(&domain) || domain != libc::AF_UNIX {
+        return Err(invalid());
+    }
     let mut kind: libc::c_int = 0;
     let mut len = mem::size_of_val(&kind) as libc::socklen_t;
     // SAFETY: getsockopt writes into the live integer and length.
@@ -71,6 +83,9 @@ pub fn receive(socket: &impl AsRawFd) -> io::Result<Record> {
     if count < 0 {
         return Err(io::Error::last_os_error());
     }
+    if msg.msg_controllen > mem::size_of_val(&control) {
+        return Err(invalid());
+    }
     let mut rejected = count == 0 || count as usize > bytes.len()
         || msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0;
     let mut peer = None;
@@ -82,10 +97,13 @@ pub fn receive(socket: &impl AsRawFd) -> io::Result<Record> {
         let end = start + msg.msg_controllen;
         let prefix = libc::CMSG_LEN(0) as usize;
         while !header.is_null() {
-            let h = &*header;
             let offset = header as usize;
-            if offset < start || offset > end || h.cmsg_len < prefix
-                || h.cmsg_len > end - offset
+            if offset < start || offset > end || end - offset < mem::size_of::<libc::cmsghdr>() {
+                rejected = true;
+                break;
+            }
+            let h = &*header;
+            if h.cmsg_len < prefix || h.cmsg_len > end - offset
             {
                 rejected = true;
                 break;
@@ -102,13 +120,15 @@ pub fn receive(socket: &impl AsRawFd) -> io::Result<Record> {
                     }
                     peer = Some(Peer { pid: c.pid, uid: c.uid, gid: c.gid });
                 }
-                (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+                (libc::SOL_SOCKET, libc::SCM_RIGHTS | SCM_PIDFD_LINUX) => {
                     // Reject all transfers, but close every descriptor already
                     // installed by the kernel, even on a truncated message.
                     rejected = true;
                     for i in 0..payload / mem::size_of::<libc::c_int>() {
                         let received = data.cast::<libc::c_int>().add(i).read_unaligned();
-                        libc::close(received);
+                        if received >= 0 {
+                            libc::close(received);
+                        }
                     }
                 }
                 _ => rejected = true,
@@ -157,6 +177,11 @@ mod tests {
 
     #[test]
     fn transferred_descriptors_are_rejected_and_closed() {
+        check_rights_cleanup(false);
+        check_rights_cleanup(true);
+    }
+
+    fn check_rights_cleanup(oversized: bool) {
         use std::io::Read;
         let (server, client) = UnixDatagram::pair().unwrap();
         server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
@@ -164,9 +189,11 @@ mod tests {
         // A separate stream pair gives a lifetime-based leak check without
         // relying on global descriptor counts in parallel tests.
         let (mut observer, transferred) = UnixStream::pair().unwrap();
+        let (mut observer_two, transferred_two) = UnixStream::pair().unwrap();
+        observer_two.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         observer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut byte = [b'x'];
-        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut bytes = vec![b'x'; if oversized { MAX_REQUEST_BYTES + 1 } else { 1 }];
+        let mut iov = libc::iovec { iov_base: bytes.as_mut_ptr().cast(), iov_len: bytes.len() };
         let mut control = [0usize; 8];
         // SAFETY: zeroed msghdr is initialized below with live aligned buffers.
         let mut msg: libc::msghdr = unsafe { mem::zeroed() };
@@ -175,19 +202,24 @@ mod tests {
         msg.msg_control = control.as_mut_ptr().cast();
         // SAFETY: control storage is aligned and large enough for one descriptor.
         unsafe {
-            msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<libc::c_int>() as u32) as usize;
+            msg.msg_controllen = libc::CMSG_SPACE((2 * mem::size_of::<libc::c_int>()) as u32) as usize;
             let header = libc::CMSG_FIRSTHDR(&msg);
             assert!(!header.is_null());
             (*header).cmsg_level = libc::SOL_SOCKET;
             (*header).cmsg_type = libc::SCM_RIGHTS;
             (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<libc::c_int>() as u32) as usize;
-            libc::CMSG_DATA(header).cast::<libc::c_int>().write_unaligned(transferred.as_raw_fd());
-            assert_eq!(libc::sendmsg(client.as_raw_fd(), &msg, libc::MSG_NOSIGNAL), 1);
+            let data = libc::CMSG_DATA(header).cast::<libc::c_int>();
+            data.write_unaligned(transferred.as_raw_fd());
+            data.add(1).write_unaligned(transferred_two.as_raw_fd());
+            assert_eq!(libc::sendmsg(client.as_raw_fd(), &msg, libc::MSG_NOSIGNAL), bytes.len() as isize);
         }
         drop(transferred);
+        drop(transferred_two);
         assert!(receive(&server).is_err());
         // EOF proves no received copy of the transferred endpoint remains.
+        let mut byte = [0];
         assert_eq!(observer.read(&mut byte).unwrap(), 0);
+        assert_eq!(observer_two.read(&mut byte).unwrap(), 0);
     }
 
     #[test]
