@@ -18,6 +18,7 @@ def owner(address):
     for name, rest, args in [
         ("dbus_connection_open_private", P, [S, P]),
         ("dbus_bus_register", I, [P, P]),
+        ("dbus_bus_get_unique_name", S, [P]),
         ("dbus_bus_request_name", I, [P, S, c.c_uint, P]),
         ("dbus_connection_read_write", I, [P, I]),
         ("dbus_connection_pop_message", P, [P]),
@@ -33,9 +34,9 @@ def owner(address):
     if not conn or not lib.dbus_bus_register(conn, None):
         raise RuntimeError("mock connection failed")
     result = lib.dbus_bus_request_name(conn, NAME.encode(), 4, None)
-    print(result, flush=True)
     if result != 1:
         raise RuntimeError("mock ownership failed")
+    print(lib.dbus_bus_get_unique_name(conn).decode(), flush=True)
     while lib.dbus_connection_read_write(conn, 100):
         message = lib.dbus_connection_pop_message(conn)
         if message:
@@ -82,17 +83,48 @@ def main():
             address = bus.stdout.readline().strip()
             if not address.startswith("unix:"):
                 raise RuntimeError("unexpected bus address")
-            service = subprocess.Popen(identity(1) + ["/usr/bin/python3", str(mock), "--owner", address], stdout=subprocess.PIPE, text=True)
-            if not select.select([service.stdout], [], [], 5)[0] or service.stdout.readline().strip() != "1":
-                raise RuntimeError("mock service not ready")
+            def call(uid, destination, path, method, *args):
+                return subprocess.run(
+                    identity(uid) + ["dbus-send", f"--bus={address}", "--print-reply",
+                    "--reply-timeout=1000", f"--dest={destination}", path, method, *args],
+                    capture_output=True, text=True, timeout=3,
+                )
+
+            def verify(label, result, allowed):
+                passed = result.returncode == 0 if allowed else (
+                    result.returncode != 0 and
+                    "org.freedesktop.DBus.Error.AccessDenied" in result.stderr
+                )
+                if not passed:
+                    raise RuntimeError(f"unexpected decision {label}: {result.stderr}")
+                results.append({"test": label, "allowed": allowed})
+
+            # Test ownership before the legitimate owner starts, so failure
+            # cannot be attributed to a name already being occupied.
             for uid in (2, 65534):
-                for method in ("GetStatus", "GetCapabilities", "GetTelemetry", "GetMyNetworkStatus"):
-                    allowed = uid == 2 or method == "GetMyNetworkStatus"
-                    result = subprocess.run(identity(uid) + ["dbus-send", f"--bus={address}", "--print-reply", "--reply-timeout=1000", f"--dest={NAME}", PATH, f"{NAME}.{method}"], capture_output=True, text=True, timeout=3)
-                    passed = result.returncode == 0 if allowed else result.returncode != 0 and "org.freedesktop.DBus.Error.AccessDenied" in result.stderr
-                    if not passed:
-                        raise RuntimeError(f"unexpected decision {uid} {method}: {result.stderr}")
-                    results.append({"uid": uid, "method": method, "allowed": allowed})
+                verify(f"unauthorized ownership {uid}", call(
+                    uid, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.RequestName", f"string:{NAME}", "uint32:4",
+                ), False)
+            service = subprocess.Popen(identity(1) + ["/usr/bin/python3", str(mock), "--owner", address], stdout=subprocess.PIPE, text=True)
+            if not select.select([service.stdout], [], [], 5)[0]:
+                raise RuntimeError("mock service not ready")
+            unique = service.stdout.readline().strip()
+            if not unique.startswith(":"):
+                raise RuntimeError("mock service ownership failed")
+            for destination in (NAME, unique):
+                for uid in (2, 65534):
+                    for method in ("GetStatus", "GetCapabilities", "GetTelemetry", "GetMyNetworkStatus"):
+                        allowed = uid == 2 or method == "GetMyNetworkStatus"
+                        verify(f"{destination} {uid} {method}", call(
+                            uid, destination, PATH, f"{NAME}.{method}",
+                        ), allowed)
+                    verify(f"{destination} {uid} wrong path", call(
+                        uid, destination, PATH + "/Wrong", f"{NAME}.GetMyNetworkStatus",
+                    ), False)
+                    verify(f"{destination} {uid} wrong interface", call(
+                        uid, destination, PATH, "org.example.Wrong.GetMyNetworkStatus",
+                    ), False)
         finally:
             for process in (service, bus):
                 if process is not None:
