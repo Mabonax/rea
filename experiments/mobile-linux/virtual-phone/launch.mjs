@@ -8,13 +8,15 @@ export { graphicsRequirements };
 
 
 
-export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", acceptance = false, qmpSocket}) {
+export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", acceptance = false, inputAcceptance = false, qmpSocket}) {
   if (!["gtk", "sdl"].includes(display)) throw new TypeError("Unsupported display");
+  if (typeof inputAcceptance !== "boolean" || (inputAcceptance && !acceptance)) throw new TypeError("Invalid input acceptance flag");
   if (typeof acceptance !== "boolean") throw new TypeError("Invalid acceptance flag");
   const args = persistentQemuArguments({kernel, disk, memory, network: "off"});
   args[args.indexOf("-display") + 1] = display;
   args[args.indexOf("-append") + 1] += " rea.virtual-phone=1";
   if (acceptance) args[args.indexOf("-append") + 1] += " rea.graphics-accept=1";
+  if (inputAcceptance) args[args.indexOf("-append") + 1] += " rea.graphics-input=1";
   args.push("-device", "virtio-gpu-device", "-device", "virtio-tablet-device",
     "-device", "virtio-keyboard-device");
   // A disposable raw-disk snapshot: no changes to the supplied base disk.

@@ -45,6 +45,10 @@ step=input
 grep -Eq 'capabilities:.*pointer' /run/rea-wayland-info
 grep -Eq 'capabilities:.*keyboard' /run/rea-wayland-info
 emit REA_GRAPHICS_INPUT_ADVERTISED
+if grep -qw "rea.graphics-input=1" /proc/cmdline; then
+    step=evdev
+    python3 /usr/local/libexec/rea-input-probe.py > /dev/ttyAMA0
+fi
 step=stop
 systemctl stop rea-virtual-phone.service
 ! systemctl is-active --quiet rea-virtual-phone.service

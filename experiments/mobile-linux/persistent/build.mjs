@@ -101,7 +101,7 @@ export async function bootstrapForeign({
     "--foreign",
     "--force-check-sig",
     "--keyring=" + keyring,
-    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core,wayland-utils" : ""),
+    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core,wayland-utils,python3" : ""),
   ];
   if (cache) {
     if (!isAbsolute(cache) || !(await lstat(cache)).isDirectory())
@@ -182,6 +182,7 @@ async function installGuestFiles(root, profile) {
       ["../virtual-phone/rea-virtual-phone.service", "share/rea/rea-virtual-phone.service", 0o644],
       ["../virtual-phone/weston.ini", "share/rea/weston.ini", 0o644],
       ["../virtual-phone/accept-graphics.sh", "libexec/rea-accept-graphics", 0o755],
+      ["../virtual-phone/input_probe.py", "libexec/rea-input-probe.py", 0o644],
       ["../virtual-phone/rea-graphics-acceptance.service", "share/rea/rea-graphics-acceptance.service", 0o644],
     ] : []),
   ]) {
