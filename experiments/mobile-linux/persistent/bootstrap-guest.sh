@@ -47,6 +47,10 @@ ln -s /etc/machine-id /var/lib/dbus/machine-id
 install -m 644 /usr/local/share/rea/rea-persistence.service /etc/systemd/system/
 install -m 644 /usr/local/share/rea/rea-stop-probe.service /etc/systemd/system/
 systemctl --root=/ enable rea-persistence.service
+if [ -f /usr/local/share/rea/rea-virtual-phone.service ]; then
+    install -m 644 /usr/local/share/rea/rea-virtual-phone.service /etc/systemd/system/
+    systemctl --root=/ enable rea-virtual-phone.service
+fi
 # Replace the interpreter before unlinking the script so its open inode
 # cannot prevent a read-only remount of the root filesystem.
 trap - EXIT

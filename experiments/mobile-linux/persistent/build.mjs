@@ -85,7 +85,7 @@ export async function bootstrapForeign({
   cache,
   profile = "baseline",
 }) {
-  if (!["baseline", "network-fixture"].includes(profile)) throw new TypeError("Invalid bootstrap profile");
+  if (!["baseline", "network-fixture", "virtual-phone"].includes(profile)) throw new TypeError("Invalid bootstrap profile");
   validateMirror(mirror);
   await requireArtifact(await realpath(keyring), 8 * mib);
   const root = join(work, "foreign-root");
@@ -101,7 +101,7 @@ export async function bootstrapForeign({
     "--foreign",
     "--force-check-sig",
     "--keyring=" + keyring,
-    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : ""),
+    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core" : ""),
   ];
   if (cache) {
     if (!isAbsolute(cache) || !(await lstat(cache)).isDirectory())
@@ -165,7 +165,7 @@ export async function createExt4Disk({
   return disk;
 }
 
-async function installGuestFiles(root) {
+async function installGuestFiles(root, profile) {
   const usr = join(root, "usr");
   if ((await realpath(usr)) !== usr)
     throw new Error("Unexpected Debian usr location");
@@ -178,6 +178,10 @@ async function installGuestFiles(root) {
     ["acceptance-guest.sh", "libexec/rea-persistence", 0o755],
     ["rea-persistence.service", "share/rea/rea-persistence.service", 0o644],
     ["rea-stop-probe.service", "share/rea/rea-stop-probe.service", 0o644],
+    ...(profile === "virtual-phone" ? [
+      ["../virtual-phone/rea-virtual-phone.service", "share/rea/rea-virtual-phone.service", 0o644],
+      ["../virtual-phone/weston.ini", "share/rea/weston.ini", 0o644],
+    ] : []),
   ]) {
     const path = join(local, dest);
     const parent = resolve(path, "..");
@@ -258,7 +262,10 @@ export async function assemblePersistentSystem({
   kernelSha256,
   capacity = 1024,
   mirror = debianMirror,
+  profile = "baseline",
 }) {
+  if (!["baseline", "virtual-phone"].includes(profile)) throw new TypeError("Invalid assembly profile");
+  if (profile === "virtual-phone" && capacity < 4096) throw new TypeError("Virtual phone requires at least 4096 MiB disk");
   validateMirror(mirror);
   validateDiskCapacity(capacity);
   await requireArtifact(kernel, kernelLimit);
@@ -266,7 +273,7 @@ export async function assemblePersistentSystem({
     throw new Error("Kernel digest mismatch");
   const root = join(work, "foreign-root");
   const provenance = await packageProvenance(root, work, keyring);
-  await installGuestFiles(root);
+  await installGuestFiles(root, profile);
   const moduleIndex = await installModuleIndex(
     root,
     work,
@@ -304,7 +311,7 @@ export async function assemblePersistentSystem({
   await writeFile(join(work, "debian-package-status"), status, { flag: "wx" });
   const manifest = {
     schema_version: 1,
-    target: "qemu-arm64-virt-persistent",
+    target: profile === "virtual-phone" ? "qemu-arm64-virt-graphics" : "qemu-arm64-virt-persistent",
     status: "disk_built",
     userspace: {
       distribution: "Debian",
@@ -362,6 +369,7 @@ async function cli() {
     keyring,
     capacity = "1024",
     mirror = debianMirror,
+    profile = "baseline",
     ...extra
   ] = process.argv.slice(2);
   if (
@@ -372,10 +380,11 @@ async function cli() {
     )
   ) {
     throw new Error(
-      "Usage: node build.mjs --execute OUTPUT_ROOT IMAGE KERNEL_OUTPUT KERNEL_RELEASE IMAGE_SHA256 DEBIAN_KEYRING [CAPACITY_MIB [MIRROR]]",
+      "Usage: node build.mjs --execute OUTPUT_ROOT IMAGE KERNEL_OUTPUT KERNEL_RELEASE IMAGE_SHA256 DEBIAN_KEYRING [CAPACITY_MIB [MIRROR [baseline|virtual-phone]]]",
     );
   }
   validateDiskCapacity(Number(capacity));
+  if (!["baseline", "virtual-phone"].includes(profile) || (profile === "virtual-phone" && Number(capacity) < 4096)) throw new TypeError("Invalid assembly profile or disk capacity");
   validateMirror(mirror);
   const work = await mkdtemp(join(await realpath(outputRoot), "rea-debian-"));
   console.log(work);
@@ -384,6 +393,7 @@ async function cli() {
     keyring,
     mirror,
     cache: process.env.REA_DEBIAN_CACHE,
+    profile,
   });
   console.log(
     JSON.stringify(
@@ -396,6 +406,7 @@ async function cli() {
         kernelSha256,
         capacity: Number(capacity),
         mirror,
+        profile,
       }),
       null,
       2,
