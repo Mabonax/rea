@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, lstat } from "node:fs/promises";
+import { join, resolve, dirname, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { requireArtifact, diskLimit, kernelLimit, persistentQemuArguments } from "../persistent/qemu.mjs";
 import { checkEffectiveConfig, graphicsRequirements } from "../build-plan.mjs";
@@ -8,7 +8,7 @@ export { graphicsRequirements };
 
 
 
-export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", acceptance = false}) {
+export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", acceptance = false, qmpSocket}) {
   if (!["gtk", "sdl"].includes(display)) throw new TypeError("Unsupported display");
   if (typeof acceptance !== "boolean") throw new TypeError("Invalid acceptance flag");
   const args = persistentQemuArguments({kernel, disk, memory, network: "off"});
@@ -21,12 +21,16 @@ export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", ac
   const start = args.indexOf("-blockdev");
   args.splice(start, 4, "-drive",
     "file=" + disk.replaceAll(",", ",,") + ",format=raw,if=none,id=rea-root,snapshot=on");
+  if (qmpSocket !== undefined) {
+    if (typeof qmpSocket !== "string" || !isAbsolute(qmpSocket) || !/^\/[a-zA-Z0-9_./-]+$/u.test(qmpSocket) || Buffer.byteLength(qmpSocket) > 100) throw new TypeError("Invalid QMP socket path");
+    args.push("-qmp", "unix:" + qmpSocket + ",server=on,wait=off");
+  }
   return args;
 }
 
 async function main() {
-  const [directory, display = "gtk", ...extra] = process.argv.slice(2);
-  if (!directory || extra.length) throw new Error("Usage: node launch.mjs BUNDLE [gtk|sdl]");
+  const [directory, display = "gtk", qmpSocket, ...extra] = process.argv.slice(2);
+  if (!directory || extra.length) throw new Error("Usage: node launch.mjs BUNDLE [gtk|sdl [QMP_SOCKET]]");
   const kernel = join(resolve(directory), "Image");
   const disk = join(resolve(directory), "rootfs.ext4");
   const config = join(resolve(directory), "effective.config");
@@ -36,7 +40,12 @@ async function main() {
   const check = checkEffectiveConfig({configuration: graphicsRequirements}, await readFile(config, "utf8"));
   if (check.status !== "requirements_met")
     throw new Error("Graphics kernel requirements unmet: " + JSON.stringify(check.mismatches));
-  const child = spawn("qemu-system-aarch64", phoneArguments({kernel, disk, display}), {stdio: "inherit"});
+  if (qmpSocket !== undefined) {
+    const parent = await lstat(dirname(qmpSocket));
+    if (!parent.isDirectory() || parent.uid !== process.getuid() || (parent.mode & 0o077) !== 0) throw new Error("QMP requires a private user-owned directory");
+    try { await lstat(qmpSocket); throw new Error("QMP socket already exists"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  const child = spawn("qemu-system-aarch64", phoneArguments({kernel, disk, display, qmpSocket}), {stdio: "inherit"});
   child.once("error", error => { console.error(error.message); process.exitCode = 1; });
   child.once("exit", code => { process.exitCode = code ?? 1; });
 }
