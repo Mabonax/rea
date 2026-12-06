@@ -1,6 +1,7 @@
 import datetime
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from shell_data import memory_info, cpu_sample, cpu_percent, list_home
 import gi
@@ -23,6 +24,8 @@ APPS = (
 class Shell(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.realinux.MobileShell')
+        self.terminal = None
+        self.terminal_stopping = False
 
     def do_activate(self):
         if self.get_active_window():
@@ -82,6 +85,17 @@ class Shell(Gtk.Application):
         scroll.set_child(self.details)
         page.append(scroll)
         self.stack.add_named(page, 'detail')
+        terminal_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        terminal_page.append(Gtk.Label(label='Linux terminal', xalign=0))
+        self.terminal_status = Gtk.Label(label='No active session', xalign=0, wrap=True)
+        terminal_page.append(self.terminal_status)
+        self.terminal_start = Gtk.Button(label='Open terminal')
+        self.terminal_start.connect('clicked', self.start_terminal)
+        terminal_page.append(self.terminal_start)
+        self.terminal_stop = Gtk.Button(label='End terminal session')
+        self.terminal_stop.connect('clicked', self.stop_terminal)
+        terminal_page.append(self.terminal_stop)
+        self.stack.add_named(terminal_page, 'terminal')
         self.file_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         file_scroll = Gtk.ScrolledWindow()
         file_scroll.set_child(self.file_box)
@@ -97,6 +111,7 @@ class Shell(Gtk.Application):
         window.present()
 
     def tick(self):
+        self.refresh_terminal()
         now = datetime.datetime.now()
         self.clock.set_text(now.strftime('%H:%M'))
         self.status_clock.set_text(now.strftime('%H:%M'))
@@ -111,6 +126,70 @@ class Shell(Gtk.Application):
             if self.current_page == 'settings':
                 self.details.set_text('System counters unavailable.')
         return GLib.SOURCE_CONTINUE
+
+    def refresh_terminal(self):
+        if self.terminal is not None:
+            code = self.terminal.poll()
+            if code is not None:
+                self.terminal = None
+                self.terminal_stopping = False
+                self.terminal_status.set_text(f'Terminal closed (exit {code}).')
+        active = self.terminal is not None
+        self.terminal_start.set_sensitive(not active)
+        self.terminal_stop.set_sensitive(active and not self.terminal_stopping)
+
+    def start_terminal(self, _):
+        self.refresh_terminal()
+        if self.terminal is not None:
+            return
+        if os.geteuid() == 0:
+            self.terminal_status.set_text('Root terminal launch refused.')
+            return
+        try:
+            self.terminal = subprocess.Popen(
+                ['/usr/bin/foot', '--app-id=org.realinux.Terminal',
+                 '--title=REA Terminal', '/bin/bash', '--noprofile', '--norc'],
+                cwd=Path.home(), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.terminal_status.set_text('Terminal launched. Close its window or type exit to return.')
+        except OSError as error:
+            self.terminal_status.set_text(f'Terminal launch failed: {error}')
+        self.refresh_terminal()
+
+    def stop_terminal(self, _):
+        self.refresh_terminal()
+        if self.terminal is None or self.terminal_stopping:
+            return
+        self.terminal_stopping = True
+        try:
+            self.terminal.terminate()
+        except ProcessLookupError:
+            pass
+        self.terminal_status.set_text('Ending terminal session…')
+        GLib.timeout_add_seconds(3, self.force_terminal_stop, self.terminal)
+        self.refresh_terminal()
+
+    def force_terminal_stop(self, process):
+        if self.terminal is process and process.poll() is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        return GLib.SOURCE_REMOVE
+
+    def do_shutdown(self):
+        if self.terminal is not None and self.terminal.poll() is None:
+            try:
+                self.terminal.terminate()
+                self.terminal.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.terminal.kill()
+                self.terminal.wait()
+            except ProcessLookupError:
+                pass
+        Gtk.Application.do_shutdown(self)
 
     def go_home(self, _):
         self.current_page = None
@@ -163,7 +242,9 @@ class Shell(Gtk.Application):
         elif page == 'network':
             text = 'Virtual network disabled by the emulator configuration. Network management is not connected.'
         elif page == 'terminal':
-            text = 'Terminal application is not integrated yet.'
+            self.refresh_terminal()
+            self.stack.set_visible_child_name('terminal')
+            return
         else:
             text = 'This application is planned and is not available yet.'
         self.details.set_text(text)

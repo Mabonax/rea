@@ -101,7 +101,7 @@ export async function bootstrapForeign({
     "--foreign",
     "--force-check-sig",
     "--keyring=" + keyring,
-    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core,wayland-utils,python3,python3-gi,gir1.2-gtk-4.0" : ""),
+    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core,wayland-utils,python3,python3-gi,gir1.2-gtk-4.0,foot" : ""),
   ];
   if (cache) {
     if (!isAbsolute(cache) || !(await lstat(cache)).isDirectory())
