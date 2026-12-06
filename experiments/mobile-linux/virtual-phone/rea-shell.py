@@ -26,6 +26,9 @@ class Shell(Gtk.Application):
         super().__init__(application_id='org.realinux.MobileShell')
         self.terminal = None
         self.terminal_stopping = False
+        self.recent = []
+        self.current_page = None
+        self.relative = Path('.')
 
     def do_activate(self):
         if self.get_active_window():
@@ -38,6 +41,7 @@ class Shell(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
         root.add_css_class('shell')
+        self.root = root
         window.set_child(root)
         status = Gtk.Box(spacing=12)
         self.status_clock = Gtk.Label()
@@ -46,6 +50,9 @@ class Shell(Gtk.Application):
         offline.set_hexpand(True)
         offline.set_halign(Gtk.Align.END)
         status.append(offline)
+        quick = Gtk.Button(label='Quick settings')
+        quick.connect('clicked', self.show_quick)
+        status.append(quick)
         root.append(status)
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
@@ -101,10 +108,24 @@ class Shell(Gtk.Application):
         file_scroll.set_child(self.file_box)
         self.stack.add_named(file_scroll, 'files')
         self.previous_cpu = None
-        self.current_page = None
-        nav = Gtk.Button(label='Home')
-        nav.connect('clicked', self.go_home)
+        self.quick_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.quick_page.append(Gtk.Label(label='Quick settings', xalign=0))
+        self.quick_page.append(Gtk.Label(label='Network: disabled by virtual hardware', xalign=0, wrap=True))
+        contrast = Gtk.CheckButton(label='High contrast')
+        contrast.connect('toggled', self.change_contrast)
+        self.quick_page.append(contrast)
+        self.quick_page.append(Gtk.Label(label='Display and radio controls are not connected to hardware.', xalign=0, wrap=True))
+        self.stack.add_named(self.quick_page, 'quick')
+        self.recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.stack.add_named(self.recent_box, 'recent')
+        nav = Gtk.Box(spacing=12, homogeneous=True)
+        for label, callback in [('Back', self.go_back), ('Home', self.go_home), ('Recent', self.show_recent)]:
+            button = Gtk.Button(label=label)
+            button.connect('clicked', callback)
+            nav.append(button)
         root.append(nav)
+        self.overlay_return = None
+        self.stack.set_visible_child_name('home')
         self.tick()
         GLib.timeout_add_seconds(1, self.tick)
         window.fullscreen()
@@ -191,7 +212,46 @@ class Shell(Gtk.Application):
                 pass
         Gtk.Application.do_shutdown(self)
 
+    def change_contrast(self, control):
+        if control.get_active():
+            self.root.add_css_class('high-contrast')
+        else:
+            self.root.remove_css_class('high-contrast')
+
+    def show_overlay(self, name):
+        current = self.stack.get_visible_child_name()
+        if current not in ('quick', 'recent'):
+            self.overlay_return = current
+        self.stack.set_visible_child_name(name)
+
+    def show_quick(self, _):
+        self.show_overlay('quick')
+
+    def show_recent(self, _):
+        while self.recent_box.get_first_child():
+            self.recent_box.remove(self.recent_box.get_first_child())
+        self.recent_box.append(Gtk.Label(label='Recently opened views', xalign=0))
+        if not self.recent:
+            self.recent_box.append(Gtk.Label(label='No recent views'))
+        for name, page in self.recent:
+            button = Gtk.Button(label=name)
+            button.connect('clicked', lambda _, n=name, p=page: self.open_page(n, p))
+            self.recent_box.append(button)
+        self.show_overlay('recent')
+
+    def go_back(self, _):
+        current = self.stack.get_visible_child_name()
+        if current in ('quick', 'recent'):
+            target = self.overlay_return or 'home'
+            self.overlay_return = None
+            self.stack.set_visible_child_name(target)
+        elif current == 'files' and self.relative != Path('.'):
+            self.show_files(self.relative.parent)
+        else:
+            self.go_home(None)
+
     def go_home(self, _):
+        self.overlay_return = None
         self.current_page = None
         self.stack.set_visible_child_name('home')
 
@@ -202,6 +262,7 @@ class Shell(Gtk.Application):
         self.details.set_text(f'Architecture: {os.uname().machine}\nKernel: {os.uname().release}\nCPU: {cpu}\nMemory: {used // 1024} / {total // 1024} MiB\nStorage free: {disk.free // (1024**2)} MiB\nSession: experimental / offline')
 
     def show_files(self, relative):
+        self.relative = relative
         while self.file_box.get_first_child():
             self.file_box.remove(self.file_box.get_first_child())
         self.file_box.append(Gtk.Label(label='Home / ' + str(relative), wrap=True))
@@ -227,7 +288,11 @@ class Shell(Gtk.Application):
         self.stack.set_visible_child_name('files')
 
     def open_page(self, name, page):
+        self.overlay_return = None
         self.current_page = page
+        self.recent = [(n, p) for n, p in self.recent if n != name]
+        self.recent.insert(0, (name, page))
+        self.recent = self.recent[:8]
         self.heading.set_text(name)
         if page == 'settings':
             try:
