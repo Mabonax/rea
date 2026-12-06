@@ -2,6 +2,7 @@ import datetime
 import os
 import shutil
 from pathlib import Path
+from shell_data import memory_info, cpu_sample, cpu_percent, list_home
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -81,8 +82,14 @@ class Shell(Gtk.Application):
         scroll.set_child(self.details)
         page.append(scroll)
         self.stack.add_named(page, 'detail')
+        self.file_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        file_scroll = Gtk.ScrolledWindow()
+        file_scroll.set_child(self.file_box)
+        self.stack.add_named(file_scroll, 'files')
+        self.previous_cpu = None
+        self.current_page = None
         nav = Gtk.Button(label='Home')
-        nav.connect('clicked', lambda _: self.stack.set_visible_child_name('home'))
+        nav.connect('clicked', self.go_home)
         root.append(nav)
         self.tick()
         GLib.timeout_add_seconds(1, self.tick)
@@ -94,19 +101,65 @@ class Shell(Gtk.Application):
         self.clock.set_text(now.strftime('%H:%M'))
         self.status_clock.set_text(now.strftime('%H:%M'))
         self.date.set_text(now.strftime('%A, %d %B'))
+        try:
+            sample = cpu_sample(Path('/proc/stat').read_text())
+            usage = cpu_percent(self.previous_cpu, sample)
+            self.previous_cpu = sample
+            if self.current_page == 'settings':
+                self.update_settings(usage)
+        except (OSError, ValueError, KeyError, IndexError):
+            if self.current_page == 'settings':
+                self.details.set_text('System counters unavailable.')
         return GLib.SOURCE_CONTINUE
 
+    def go_home(self, _):
+        self.current_page = None
+        self.stack.set_visible_child_name('home')
+
+    def update_settings(self, usage):
+        disk = shutil.disk_usage('/')
+        total, used = memory_info(Path('/proc/meminfo').read_text())
+        cpu = 'Sampling…' if usage is None else f'{usage:.1f}%'
+        self.details.set_text(f'Architecture: {os.uname().machine}\nKernel: {os.uname().release}\nCPU: {cpu}\nMemory: {used // 1024} / {total // 1024} MiB\nStorage free: {disk.free // (1024**2)} MiB\nSession: experimental / offline')
+
+    def show_files(self, relative):
+        while self.file_box.get_first_child():
+            self.file_box.remove(self.file_box.get_first_child())
+        self.file_box.append(Gtk.Label(label='Home / ' + str(relative), wrap=True))
+        if relative != Path('.'):
+            back = Gtk.Button(label='Parent folder')
+            back.connect('clicked', lambda _: self.show_files(relative.parent))
+            self.file_box.append(back)
+        try:
+            entries, truncated = list_home(Path.home(), relative)
+            for name, directory, symlink in entries:
+                if directory:
+                    row = Gtk.Button(label='Folder: ' + name)
+                    row.connect('clicked', lambda _, p=relative / name: self.show_files(p))
+                else:
+                    row = Gtk.Label(label=('Link: ' if symlink else 'File: ') + name, xalign=0, wrap=True)
+                self.file_box.append(row)
+            if truncated:
+                self.file_box.append(Gtk.Label(label='Showing up to 200 entries.'))
+            if not entries:
+                self.file_box.append(Gtk.Label(label='No visible entries.'))
+        except (OSError, ValueError):
+            self.file_box.append(Gtk.Label(label='Directory unavailable.'))
+        self.stack.set_visible_child_name('files')
+
     def open_page(self, name, page):
+        self.current_page = page
         self.heading.set_text(name)
         if page == 'settings':
-            disk = shutil.disk_usage('/')
-            text = f'Architecture: {os.uname().machine}\nKernel: {os.uname().release}\nStorage free: {disk.free // (1024**2)} MiB\nSession: experimental / offline'
-        elif page == 'files':
             try:
-                entries = sorted(Path.home().iterdir(), key=lambda p: p.name)
-                text = '\n'.join(p.name for p in entries if not p.name.startswith('.')) or 'No visible files in home directory.'
-            except OSError:
-                text = 'Home directory unavailable.'
+                self.update_settings(None)
+            except (OSError, ValueError, KeyError):
+                self.details.set_text('System counters unavailable.')
+            self.stack.set_visible_child_name('detail')
+            return
+        elif page == 'files':
+            self.show_files(Path('.'))
+            return
         elif page == 'network':
             text = 'Virtual network disabled by the emulator configuration. Network management is not connected.'
         elif page == 'terminal':
