@@ -50,6 +50,8 @@ systemctl --root=/ enable rea-persistence.service
 if [ -f /usr/local/share/rea/rea-virtual-phone.service ]; then
     install -m 644 /usr/local/share/rea/rea-virtual-phone.service /etc/systemd/system/
     systemctl --root=/ enable rea-virtual-phone.service
+    install -m 644 /usr/local/share/rea/rea-shell.service /etc/systemd/system/
+    systemctl --root=/ enable rea-shell.service
     install -m 644 /usr/local/share/rea/rea-graphics-acceptance.service /etc/systemd/system/
     systemctl --root=/ enable rea-graphics-acceptance.service
 fi

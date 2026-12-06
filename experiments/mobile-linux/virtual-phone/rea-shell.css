@@ -1,0 +1,6 @@
+.shell { background: #142b3d; color: #f3f7fa; padding: 24px; }
+.clock { font-size: 64px; font-weight: 300; }
+.heading { font-size: 30px; font-weight: bold; }
+.panel { background: #20475a; padding: 18px; border-radius: 16px; }
+button { background: #28485c; color: #f3f7fa; border-radius: 16px; padding: 12px; }
+button:hover { background: #356078; }

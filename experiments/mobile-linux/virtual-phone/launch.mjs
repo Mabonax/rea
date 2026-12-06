@@ -16,6 +16,7 @@ export function phoneArguments({kernel, disk, memory = 2048, display = "gtk", ac
   args[args.indexOf("-display") + 1] = display;
   args[args.indexOf("-append") + 1] += " rea.virtual-phone=1";
   if (acceptance) args[args.indexOf("-append") + 1] += " rea.graphics-accept=1";
+  else args[args.indexOf("-append") + 1] += " rea.shell=1";
   if (inputAcceptance) args[args.indexOf("-append") + 1] += " rea.graphics-input=1";
   args.push("-device", "virtio-gpu-device", "-device", "virtio-tablet-device",
     "-device", "virtio-keyboard-device");
