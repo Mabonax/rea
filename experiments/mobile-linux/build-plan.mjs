@@ -28,6 +28,17 @@ const optional = Object.freeze({
 });
 const persistentTarget = "qemu-arm64-virt-persistent";
 const networkTarget = "qemu-arm64-virt-network-fixture";
+const graphicsTarget = "qemu-arm64-virt-graphics";
+export const graphicsRequirements = Object.freeze({
+  CONFIG_DRM: "y",
+  CONFIG_DRM_VIRTIO_GPU: "y",
+  CONFIG_INPUT: "y",
+  CONFIG_INPUT_EVDEV: "y",
+  CONFIG_VIRTIO_INPUT: "y",
+  CONFIG_VT: "y",
+  CONFIG_VT_CONSOLE: "y",
+  CONFIG_DRM_FBDEV_EMULATION: "y",
+});
 export const networkRequirements = Object.freeze({
   CONFIG_FAIR_GROUP_SCHED: "y",
   CONFIG_CFS_BANDWIDTH: "y",
@@ -81,7 +92,8 @@ const revision = (x) => typeof x === "string" && /^[a-f0-9]{40}$/u.test(x);
 
 export function createBuildPlan(input) {
   const isNetwork = input?.target === networkTarget;
-  const isPersistent = isNetwork || input?.target === persistentTarget;
+  const isGraphics = input?.target === graphicsTarget;
+  const isPersistent = isNetwork || isGraphics || input?.target === persistentTarget;
   if (
     !record(input) ||
     input.schema_version !== 1 ||
@@ -103,6 +115,7 @@ export function createBuildPlan(input) {
     ...required,
     ...(isPersistent ? persistent : input.virtio_extras ? optional : {}),
     ...(isNetwork ? networkRequirements : {}),
+    ...(isGraphics ? graphicsRequirements : {}),
   };
   const fragment =
     Object.keys(requested)
@@ -138,7 +151,7 @@ export function createBuildPlan(input) {
       "verify_effective_config",
       "compile_image",
       ...(isPersistent
-        ? ["bootstrap_debian", "build_ext4_disk", "verify_qemu_persistence", ...(isNetwork ? ["verify_network_fixture"] : [])]
+        ? ["bootstrap_debian", "build_ext4_disk", "verify_qemu_persistence", ...(isNetwork ? ["verify_network_fixture"] : []), ...(isGraphics ? ["verify_graphical_guest"] : [])]
         : ["build_static_busybox", "assemble_initramfs", "qemu_boot_test"]),
     ],
     toolchain: { prefix: "aarch64-linux-gnu-", kernel_arch: "arm64" },
@@ -151,7 +164,7 @@ export function createBuildPlan(input) {
     boot: {
       machine: "virt",
       cpu: "cortex-a57",
-      memory_mib: isPersistent ? 1024 : 512,
+      memory_mib: isGraphics ? 2048 : isPersistent ? 1024 : 512,
       serial: "ttyAMA0",
       network: "disabled",
       success_marker: isPersistent

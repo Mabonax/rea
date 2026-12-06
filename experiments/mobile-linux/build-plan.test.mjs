@@ -24,3 +24,18 @@ test("optional virtio capabilities remain explicit",()=>{
  assert.equal(createBuildPlan(input()).configuration.CONFIG_VIRTIO_NET,undefined);
  assert.equal(createBuildPlan({...input(),virtio_extras:true}).configuration.CONFIG_VIRTIO_NET,"y");
 });
+
+test("graphics target shares persistent requirements without enabling networking",()=>{
+ const p=createBuildPlan({...input(),target:"qemu-arm64-virt-graphics"});
+ assert.equal(p.configuration.CONFIG_DRM_VIRTIO_GPU,"y");
+ assert.equal(p.configuration.CONFIG_VIRTIO_INPUT,"y");
+ assert.equal(p.configuration.CONFIG_EXT4_FS,"y");
+ assert.equal(p.configuration.CONFIG_CGROUPS,"y");
+ assert.equal(p.configuration.CONFIG_NFT_CT,undefined);
+ assert.equal(p.boot.network,"disabled");
+ assert.equal(p.boot.memory_mib,2048);
+ assert.ok(p.stages.includes("verify_graphical_guest"));
+ assert.equal(checkEffectiveConfig(p,p.fragment).status,"requirements_met");
+ assert.equal(checkEffectiveConfig(p,p.fragment.replace("CONFIG_DRM_VIRTIO_GPU=y","CONFIG_DRM_VIRTIO_GPU=m")).status,"requirements_unmet");
+ assert.equal(createBuildPlan({...input(),target:"qemu-arm64-virt-persistent"}).configuration.CONFIG_DRM_VIRTIO_GPU,undefined);
+});

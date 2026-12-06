@@ -3,18 +3,10 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { requireArtifact, diskLimit, kernelLimit, persistentQemuArguments } from "../persistent/qemu.mjs";
-import { checkEffectiveConfig } from "../build-plan.mjs";
+import { checkEffectiveConfig, graphicsRequirements } from "../build-plan.mjs";
+export { graphicsRequirements };
 
-export const graphicsRequirements = Object.freeze({
-  CONFIG_DRM: "y",
-  CONFIG_DRM_VIRTIO_GPU: "y",
-  CONFIG_INPUT: "y",
-  CONFIG_INPUT_EVDEV: "y",
-  CONFIG_VIRTIO_INPUT: "y",
-  CONFIG_VT: "y",
-  CONFIG_VT_CONSOLE: "y",
-  CONFIG_DRM_FBDEV_EMULATION: "y",
-});
+
 
 export function phoneArguments({kernel, disk, memory = 2048, display = "gtk"}) {
   if (!["gtk", "sdl"].includes(display)) throw new TypeError("Unsupported display");
