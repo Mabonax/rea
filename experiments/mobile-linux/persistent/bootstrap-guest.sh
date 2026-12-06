@@ -50,6 +50,8 @@ systemctl --root=/ enable rea-persistence.service
 if [ -f /usr/local/share/rea/rea-virtual-phone.service ]; then
     install -m 644 /usr/local/share/rea/rea-virtual-phone.service /etc/systemd/system/
     systemctl --root=/ enable rea-virtual-phone.service
+    install -m 644 /usr/local/share/rea/rea-graphics-acceptance.service /etc/systemd/system/
+    systemctl --root=/ enable rea-graphics-acceptance.service
 fi
 # Replace the interpreter before unlinking the script so its open inode
 # cannot prevent a read-only remount of the root filesystem.

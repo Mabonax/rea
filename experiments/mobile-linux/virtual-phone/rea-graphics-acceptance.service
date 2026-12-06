@@ -1,0 +1,14 @@
+[Unit]
+Description=REA graphical readiness acceptance
+ConditionKernelCommandLine=rea.virtual-phone=1
+ConditionKernelCommandLine=rea.graphics-accept=1
+After=rea-virtual-phone.service
+Wants=rea-virtual-phone.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/rea-accept-graphics
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
