@@ -1,0 +1,44 @@
+name: REA virtual phone host validation
+on:
+  push:
+    branches: ["codex/mobile-linux-virtual-prototype"]
+    paths:
+      - "experiments/mobile-linux/**"
+      - ".github/workflows/mobile-linux-virtual-prototype.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    if: github.ref == 'refs/heads/codex/mobile-linux-virtual-prototype'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate source and run host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rea-host-evidence"
+          exec > >(tee "$RUNNER_TEMP/rea-host-evidence/host.log") 2>&1
+          git rev-parse HEAD
+          node --version
+          python3 --version
+          node --test experiments/mobile-linux/build-plan.test.mjs experiments/mobile-linux/virtual-phone/*.test.mjs
+          python3 -m compileall -q experiments/mobile-linux/virtual-phone
+          (cd experiments/mobile-linux/virtual-phone && python3 -m unittest discover -v)
+          sh -n experiments/mobile-linux/persistent/bootstrap-guest.sh
+          sh -n experiments/mobile-linux/virtual-phone/accept-graphics.sh
+          echo REA_VIRTUAL_PHONE_HOST_TESTS_OK
+      - name: Preserve host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-virtual-phone-host-evidence
+          path: ${{ runner.temp }}/rea-host-evidence/
+          if-no-files-found: error
