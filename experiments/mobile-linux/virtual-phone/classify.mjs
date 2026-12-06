@@ -12,3 +12,14 @@ export function classifyGraphics(output, exitCode) {
   }
   return lines.findIndex(line => /reboot: Power down$/u.test(line)) > last;
 }
+
+export function classifyIntegrated(output, exitCode) {
+  if (!classifyGraphics(output, exitCode)) return false;
+  const lines = output.split(/\r?\n/u).slice(0,-1).map(line=>line.trimEnd());
+  const ready = lines.indexOf("REA_GRAPHICS_INPUT_READY");
+  const delivered = lines.indexOf("REA_GRAPHICS_INPUT_DELIVERED");
+  return ready > lines.indexOf("REA_GRAPHICS_INPUT_ADVERTISED") &&
+    delivered > ready && delivered < lines.indexOf("REA_GRAPHICS_STOPPED") &&
+    ready === lines.lastIndexOf("REA_GRAPHICS_INPUT_READY") &&
+    delivered === lines.lastIndexOf("REA_GRAPHICS_INPUT_DELIVERED");
+}
