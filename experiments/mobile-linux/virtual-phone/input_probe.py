@@ -46,7 +46,7 @@ def main():
                 selector.register(fd, selectors.EVENT_READ, source)
             if set(devices) != {'keyboard', 'tablet'}:
                 raise RuntimeError('Missing virtual keyboard or tablet')
-            print('REA_GRAPHICS_INPUT_READY', flush=True)
+            print('\nREA_GRAPHICS_INPUT_READY', flush=True)
             deadline = time.monotonic() + 30
             while not evidence.ready:
                 remaining = deadline - time.monotonic()
@@ -58,7 +58,7 @@ def main():
                         raise RuntimeError('Invalid evdev read')
                     for offset in range(0, len(data), EVENT.size):
                         evidence.feed(selected.data, data[offset:offset+EVENT.size])
-            print('REA_GRAPHICS_INPUT_DELIVERED', flush=True)
+            print('\nREA_GRAPHICS_INPUT_DELIVERED', flush=True)
         finally:
             for fd in devices.values():
                 os.close(fd)

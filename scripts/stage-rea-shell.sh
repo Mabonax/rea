@@ -14,11 +14,11 @@ cp --reflink=auto --sparse=always "$base/rootfs.ext4" "$destination/rootfs.ext4"
 cp "$base/Image" "$base/effective.config" "$destination/"
 src=$repo/experiments/mobile-linux/virtual-phone
 disk=$destination/rootfs.ext4
-for entry in rea-shell.py:/usr/local/libexec shell_data.py:/usr/local/libexec app_registry.py:/usr/local/libexec preferences.py:/usr/local/libexec rea-shell.css:/usr/local/share/rea; do
+for entry in rea-shell.py:/usr/local/libexec shell_data.py:/usr/local/libexec app_registry.py:/usr/local/libexec preferences.py:/usr/local/libexec notifications.py:/usr/local/libexec input_probe.py:/usr/local/libexec/rea-input-probe.py rea-shell.css:/usr/local/share/rea; do
     file=${entry%%:*}
     parent=${entry#*:}
     if [ ! -f "$src/$file" ]; then continue; fi
-    target=$parent/$file
+    case "$file" in input_probe.py) target=$parent ;; *) target=$parent/$file ;; esac
     if debugfs -R "stat $target" "$disk" 2>/dev/null | grep -q '^Inode:'; then
         debugfs -w -R "rm $target" "$disk"
     fi

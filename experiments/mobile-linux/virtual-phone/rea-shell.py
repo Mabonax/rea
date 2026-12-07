@@ -10,6 +10,7 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib
 
 from app_registry import APPS, DOCK, search
+from notifications import Notifications
 from preferences import THEMES, config_path, load_theme, save_theme
 
 
@@ -45,6 +46,9 @@ class Shell(Gtk.Application):
         status.append(offline)
         quick = Gtk.Button(label='Quick settings')
         quick.connect('clicked', self.show_quick)
+        self.notice_button = Gtk.Button(label='Notifications')
+        self.notice_button.connect('clicked', self.show_notifications)
+        status.append(self.notice_button)
         status.append(quick)
         root.append(status)
         self.stack = Gtk.Stack()
@@ -126,6 +130,19 @@ class Shell(Gtk.Application):
         self.quick_page.append(self.theme_status)
         self.quick_page.append(Gtk.Label(label='Display and radio controls are not connected to hardware.', xalign=0, wrap=True))
         self.stack.add_named(self.quick_page, 'quick')
+        notice_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        notice_panel.append(Gtk.Label(label='Notifications', xalign=0))
+        quiet = Gtk.CheckButton(label='Do Not Disturb')
+        quiet.connect('toggled', lambda widget: setattr(self.notices, 'quiet', widget.get_active()))
+        notice_panel.append(quiet)
+        clear = Gtk.Button(label='Clear all')
+        clear.connect('clicked', self.clear_notifications)
+        notice_panel.append(clear)
+        self.notice_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        notice_panel.append(Gtk.ScrolledWindow(vexpand=True, child=self.notice_rows))
+        self.stack.add_named(notice_panel, 'notifications')
+        self.notices = Notifications(self.get_dbus_connection(), self.render_notifications)
+        self.render_notifications()
         self.recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.stack.add_named(self.recent_box, 'recent')
         nav = Gtk.Box(spacing=12, homogeneous=True)
@@ -308,9 +325,35 @@ class Shell(Gtk.Application):
         if len(value) < 128 or text is None:
             self.search_entry.set_text(value[:-1] if text is None else value + text)
 
+    def clear_notifications(self, _):
+        for ident in tuple(self.notices.items):
+            self.notices.dismiss(ident)
+
+    def show_notifications(self, _):
+        self.notices.unread.clear()
+        self.render_notifications()
+        self.show_overlay('notifications')
+
+    def render_notifications(self):
+        unread = len(self.notices.unread)
+        self.notice_button.set_label(f'Notifications ({unread})' if unread else 'Notifications')
+        while self.notice_rows.get_first_child():
+            self.notice_rows.remove(self.notice_rows.get_first_child())
+        if not self.notices.items:
+            self.notice_rows.append(Gtk.Label(label='No notifications', xalign=0))
+        for ident, notice in reversed(self.notices.items.items()):
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            row.add_css_class('panel')
+            message = f'{notice.application} · {notice.received}\n{notice.summary}\n{notice.body}'
+            row.append(Gtk.Label(label=message, wrap=True, xalign=0))
+            dismiss = Gtk.Button(label='Dismiss')
+            dismiss.connect('clicked', lambda _, key=ident: self.notices.dismiss(key))
+            row.append(dismiss)
+            self.notice_rows.append(row)
+
     def show_overlay(self, name):
         current = self.stack.get_visible_child_name()
-        if current not in ('quick', 'recent'):
+        if current not in ('quick', 'recent', 'notifications'):
             self.overlay_return = current
         self.stack.set_visible_child_name(name)
 
@@ -331,7 +374,7 @@ class Shell(Gtk.Application):
 
     def go_back(self, _):
         current = self.stack.get_visible_child_name()
-        if current in ('quick', 'recent'):
+        if current in ('quick', 'recent', 'notifications'):
             target = self.overlay_return or 'home'
             self.overlay_return = None
             self.stack.set_visible_child_name(target)
