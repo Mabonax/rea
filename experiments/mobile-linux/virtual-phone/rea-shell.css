@@ -1,10 +1,37 @@
-.shell { background: #142b3d; color: #f3f7fa; padding: 24px; }
-.clock { font-size: 64px; font-weight: 300; }
-.heading { font-size: 30px; font-weight: bold; }
-.panel { background: #20475a; padding: 18px; border-radius: 16px; }
-button { background: #28485c; color: #f3f7fa; border-radius: 16px; padding: 12px; }
-button:hover { background: #356078; }
+@define-color midnight #0c131c;
+@define-color surface #172532;
+@define-color raised #223746;
+@define-color text #eff6fa;
+@define-color muted #afc4d1;
+@define-color accent #6de4d3;
+@define-color light_canvas #eef4f7;
+@define-color light_surface #ffffff;
+@define-color light_control #dae9ee;
+@define-color light_text #112c39;
+@define-color light_accent #006657;
+@define-color danger #ffb4ad;
+@define-color success #90e7b7;
+
+.shell { background: @midnight; color: @text; padding: 24px; font-size: 16px; }
+.clock { font-size: 68px; font-weight: 300; }
+.heading { font-size: 30px; font-weight: 700; }
+.status-bar { color: @muted; }
+.panel { background: @surface; padding: 18px; border-radius: 18px; }
+.shell button { min-height: 44px; background: @surface; color: @text; border: 1px solid @raised; border-radius: 16px; padding: 8px 12px; }
+.shell button:hover, .shell button:active { background: @raised; }
+.shell button:focus-visible { outline: 2px solid @accent; outline-offset: 2px; }
+.shell button:disabled { opacity: 0.55; }
+.error { color: @danger; }
+.success { color: @success; }
+
+.light { background: @light_canvas; color: @light_text; }
+.light .panel, .light button { background: @light_surface; color: @light_text; }
+.light .status-bar { color: @light_text; }
+.light button:hover, .light button:active { background: @light_control; }
+.light button:focus-visible { outline-color: @light_accent; }
 
 .high-contrast { background: #000; color: #fff; }
+.high-contrast .status-bar { color: #fff; }
 .high-contrast button { background: #222; color: #fff; border: 2px solid #fff; }
+.high-contrast button:focus-visible { outline-color: #ff0; }
 .high-contrast .panel { background: #111; color: #fff; }

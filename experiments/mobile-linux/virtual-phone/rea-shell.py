@@ -9,16 +9,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib
 
-APPS = (
-    ('Files', 'folder-symbolic', 'files'),
-    ('Terminal', 'utilities-terminal-symbolic', 'terminal'),
-    ('Settings', 'preferences-system-symbolic', 'settings'),
-    ('Network', 'network-offline-symbolic', 'network'),
-    ('Messages', 'mail-unread-symbolic', 'planned'),
-    ('Phone', 'call-start-symbolic', 'planned'),
-    ('Server', 'network-server-symbolic', 'planned'),
-    ('Security', 'security-high-symbolic', 'planned'),
-)
+from app_registry import APPS, DOCK, search
 
 
 class Shell(Gtk.Application):
@@ -44,6 +35,7 @@ class Shell(Gtk.Application):
         self.root = root
         window.set_child(root)
         status = Gtk.Box(spacing=12)
+        status.add_css_class('status-bar')
         self.status_clock = Gtk.Label()
         status.append(self.status_clock)
         offline = Gtk.Label(label='Offline  •  Virtual device')
@@ -63,24 +55,27 @@ class Shell(Gtk.Application):
         self.date = Gtk.Label(xalign=0)
         home.append(self.clock)
         home.append(self.date)
-        banner = Gtk.Label(label='REA Linux Mobile\nDevelopment prototype', xalign=0)
-        banner.add_css_class('panel')
-        home.append(banner)
-        grid = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
-        grid.set_valign(Gtk.Align.END)
-        grid.set_vexpand(True)
-        for index, (name, icon, page) in enumerate(APPS):
-            button = Gtk.Button()
-            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            image = Gtk.Image.new_from_icon_name(icon)
-            image.set_pixel_size(32)
-            tile.append(image)
-            tile.append(Gtk.Label(label=name))
-            button.set_child(tile)
-            button.connect('clicked', lambda _, n=name, p=page: self.open_page(n, p))
-            grid.attach(button, index % 4, index // 4, 1, 1)
-        home.append(grid)
+        spacer = Gtk.Box(vexpand=True)
+        home.append(spacer)
+        drawer_button = Gtk.Button(label='Applications')
+        drawer_button.connect('clicked', lambda _: self.show_overlay('drawer'))
+        home.append(drawer_button)
+        dock = Gtk.Box(spacing=6, homogeneous=True)
+        for name in DOCK:
+            dock.append(self.app_button(next(app for app in APPS if app.name == name), False))
+        home.append(dock)
         self.stack.add_named(home, 'home')
+        drawer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.search_entry = Gtk.SearchEntry(placeholder_text='Search applications')
+        self.search_entry.connect('search-changed', lambda _: self.refresh_drawer())
+        drawer.append(self.search_entry)
+        self.category = Gtk.DropDown.new_from_strings(['All', *sorted({app.category for app in APPS})])
+        self.category.connect('notify::selected', lambda *_: self.refresh_drawer())
+        drawer.append(self.category)
+        self.drawer_grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
+        drawer.append(Gtk.ScrolledWindow(vexpand=True, child=self.drawer_grid))
+        self.stack.add_named(drawer, 'drawer')
+        self.refresh_drawer()
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         self.heading = Gtk.Label(xalign=0)
         self.heading.add_css_class('heading')
@@ -111,9 +106,9 @@ class Shell(Gtk.Application):
         self.quick_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         self.quick_page.append(Gtk.Label(label='Quick settings', xalign=0))
         self.quick_page.append(Gtk.Label(label='Network: disabled by virtual hardware', xalign=0, wrap=True))
-        contrast = Gtk.CheckButton(label='High contrast')
-        contrast.connect('toggled', self.change_contrast)
-        self.quick_page.append(contrast)
+        themes = Gtk.DropDown.new_from_strings(['Dark', 'Light', 'High contrast'])
+        themes.connect('notify::selected', self.change_theme)
+        self.quick_page.append(themes)
         self.quick_page.append(Gtk.Label(label='Display and radio controls are not connected to hardware.', xalign=0, wrap=True))
         self.stack.add_named(self.quick_page, 'quick')
         self.recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -212,11 +207,37 @@ class Shell(Gtk.Application):
                 pass
         Gtk.Application.do_shutdown(self)
 
-    def change_contrast(self, control):
-        if control.get_active():
-            self.root.add_css_class('high-contrast')
-        else:
-            self.root.remove_css_class('high-contrast')
+    def app_button(self, app, unavailable_label=True):
+        button = Gtk.Button()
+        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        image = Gtk.Image.new_from_icon_name(app.icon)
+        image.set_pixel_size(24)
+        tile.append(image)
+        tile.append(Gtk.Label(label=app.name))
+        if app.page == 'planned' and unavailable_label:
+            tile.append(Gtk.Label(label='Unavailable'))
+        button.set_child(tile)
+        button.set_sensitive(app.page != 'planned')
+        button.set_tooltip_text('Unavailable in this preview' if app.page == 'planned' else app.name)
+        button.connect('clicked', lambda _: self.open_page(app.name, app.page))
+        return button
+
+    def refresh_drawer(self):
+        while self.drawer_grid.get_first_child():
+            self.drawer_grid.remove(self.drawer_grid.get_first_child())
+        category = self.category.get_selected_item().get_string()
+        results = search(self.search_entry.get_text(), category)
+        if not results:
+            self.drawer_grid.attach(Gtk.Label(label='No matching applications'), 0, 0, 3, 1)
+        for index, app in enumerate(results):
+            self.drawer_grid.attach(self.app_button(app), index % 3, index // 3, 1, 1)
+
+    def change_theme(self, control, _property):
+        for theme in ('light', 'high-contrast'):
+            self.root.remove_css_class(theme)
+        selected = control.get_selected()
+        if selected in (1, 2):
+            self.root.add_css_class(('light', 'high-contrast')[selected - 1])
 
     def show_overlay(self, name):
         current = self.stack.get_visible_child_name()

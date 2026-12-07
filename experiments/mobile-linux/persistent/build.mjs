@@ -205,6 +205,7 @@ async function installGuestFiles(root, profile) {
       ["../virtual-phone/weston.ini", "share/rea/weston.ini", 0o644],
       ["../virtual-phone/seatd.conf", "share/rea/seatd.conf", 0o644],
       ["../virtual-phone/rea-shell.py", "libexec/rea-shell.py", 0o644],
+      ["../virtual-phone/app_registry.py", "libexec/app_registry.py", 0o644],
       ["../virtual-phone/shell_data.py", "libexec/shell_data.py", 0o644],
       ["../virtual-phone/rea-shell.css", "share/rea/rea-shell.css", 0o644],
       ["../virtual-phone/rea-shell.service", "share/rea/rea-shell.service", 0o644],
