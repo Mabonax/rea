@@ -10,6 +10,7 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Gdk, GLib
 
 from app_registry import APPS, DOCK, search
+from preferences import THEMES, config_path, load_theme, save_theme
 
 
 class Shell(Gtk.Application):
@@ -69,6 +70,14 @@ class Shell(Gtk.Application):
         self.search_entry = Gtk.SearchEntry(placeholder_text='Search applications')
         self.search_entry.connect('search-changed', lambda _: self.refresh_drawer())
         drawer.append(self.search_entry)
+        keyboard_toggle = Gtk.Button(label='Show or hide search keyboard')
+        keyboard_toggle.connect('clicked', lambda _: self.keyboard.set_visible(not self.keyboard.get_visible()))
+        drawer.append(keyboard_toggle)
+        self.keyboard = Gtk.Grid(column_homogeneous=True, column_spacing=4, row_spacing=4, visible=False)
+        drawer.append(self.keyboard)
+        self.keyboard_mode = 'letters'
+        self.keyboard_shift = False
+        self.refresh_keyboard()
         self.category = Gtk.DropDown.new_from_strings(['All', *sorted({app.category for app in APPS})])
         self.category.connect('notify::selected', lambda *_: self.refresh_drawer())
         drawer.append(self.category)
@@ -107,8 +116,14 @@ class Shell(Gtk.Application):
         self.quick_page.append(Gtk.Label(label='Quick settings', xalign=0))
         self.quick_page.append(Gtk.Label(label='Network: disabled by virtual hardware', xalign=0, wrap=True))
         themes = Gtk.DropDown.new_from_strings(['Dark', 'Light', 'High contrast'])
+        self.preferences = config_path()
+        selected_theme = load_theme(self.preferences)
+        themes.set_selected(THEMES.index(selected_theme))
+        self.apply_theme(selected_theme)
         themes.connect('notify::selected', self.change_theme)
         self.quick_page.append(themes)
+        self.theme_status = Gtk.Label(xalign=0)
+        self.quick_page.append(self.theme_status)
         self.quick_page.append(Gtk.Label(label='Display and radio controls are not connected to hardware.', xalign=0, wrap=True))
         self.stack.add_named(self.quick_page, 'quick')
         self.recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -233,11 +248,65 @@ class Shell(Gtk.Application):
             self.drawer_grid.attach(self.app_button(app), index % 3, index // 3, 1, 1)
 
     def change_theme(self, control, _property):
-        for theme in ('light', 'high-contrast'):
-            self.root.remove_css_class(theme)
         selected = control.get_selected()
-        if selected in (1, 2):
-            self.root.add_css_class(('light', 'high-contrast')[selected - 1])
+        if selected >= len(THEMES):
+            return
+        theme = THEMES[selected]
+        self.apply_theme(theme)
+        try:
+            save_theme(self.preferences, theme)
+        except OSError:
+            self.theme_status.set_text('Theme applied for this session')
+
+    def apply_theme(self, theme):
+        for other in THEMES[1:]:
+            self.root.remove_css_class(other)
+        if theme != THEMES[0]:
+            self.root.add_css_class(theme)
+
+    def refresh_keyboard(self):
+        while self.keyboard.get_first_child():
+            self.keyboard.remove(self.keyboard.get_first_child())
+        layouts = {
+            'letters': ('qwertyuiop', 'asdfghjkl', 'zxcvbnm'),
+            'numbers': ('1234567890',),
+            'symbols': ('!@#$%&*?', '-_+=:./'),
+        }
+        for row, keys in enumerate(layouts[self.keyboard_mode]):
+            for col, key in enumerate(keys):
+                value = key.upper() if self.keyboard_shift else key
+                button = Gtk.Button(label=value)
+                button.add_css_class('keyboard-key')
+                button.connect('clicked', lambda _, text=value: self.type_search(text))
+                self.keyboard.attach(button, col, row, 1, 1)
+        for col, (label, action) in enumerate([
+            ('ABC', lambda: self.set_keyboard('letters')),
+            ('123', lambda: self.set_keyboard('numbers')),
+            ('Symbols', lambda: self.set_keyboard('symbols')),
+            ('Shift', self.shift_keyboard),
+            ('Space', lambda: self.type_search(' ')),
+            ('Backspace', lambda: self.type_search(None)),
+            ('Enter', lambda: self.keyboard.set_visible(False)),
+            ('Hide', lambda: self.keyboard.set_visible(False)),
+        ]):
+            button = Gtk.Button(label=label)
+            button.add_css_class('keyboard-key')
+            button.connect('clicked', lambda _, callback=action: callback())
+            self.keyboard.attach(button, col % 5 * 2, 4 + col // 5, 2, 1)
+
+    def set_keyboard(self, mode):
+        self.keyboard_mode = mode
+        self.keyboard_shift = False
+        self.refresh_keyboard()
+
+    def shift_keyboard(self):
+        self.keyboard_shift = not self.keyboard_shift
+        self.refresh_keyboard()
+
+    def type_search(self, text):
+        value = self.search_entry.get_text()
+        if len(value) < 128 or text is None:
+            self.search_entry.set_text(value[:-1] if text is None else value + text)
 
     def show_overlay(self, name):
         current = self.stack.get_visible_child_name()

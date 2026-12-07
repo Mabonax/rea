@@ -35,3 +35,5 @@
 .high-contrast button { background: #222; color: #fff; border: 2px solid #fff; }
 .high-contrast button:focus-visible { outline-color: #ff0; }
 .high-contrast .panel { background: #111; color: #fff; }
+
+.shell .keyboard-key { min-height: 44px; padding: 4px; }
