@@ -49,6 +49,8 @@ install -m 644 /usr/local/share/rea/rea-stop-probe.service /etc/systemd/system/
 systemctl --root=/ enable rea-persistence.service
 if [ -f /usr/local/share/rea/rea-virtual-phone.service ]; then
     install -D -m 644 /usr/local/share/rea/seatd.conf /etc/systemd/system/seatd.service.d/rea-virtual-phone.conf
+    install -d /etc/systemd/system/getty@tty1.service.d
+    printf "[Unit]\nConditionKernelCommandLine=!rea.virtual-phone=1\n" > /etc/systemd/system/getty@tty1.service.d/rea-virtual-phone.conf
     install -m 644 /usr/local/share/rea/rea-virtual-phone.service /etc/systemd/system/
     systemctl --root=/ enable rea-virtual-phone.service
     install -m 644 /usr/local/share/rea/rea-shell.service /etc/systemd/system/
