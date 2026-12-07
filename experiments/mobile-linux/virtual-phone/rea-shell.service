@@ -12,7 +12,9 @@ Environment=XDG_RUNTIME_DIR=/run/rea-virtual-phone
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=GDK_BACKEND=wayland
 ExecStartPre=/bin/sh -ec 'for i in $(seq 1 60); do test ! -S /run/rea-virtual-phone/wayland-0 || exit 0; sleep 1; done; exit 1'
-ExecStart=/usr/bin/python3 /usr/local/libexec/rea-shell.py
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/python3 /usr/local/libexec/rea-shell.py
+StandardOutput=journal+console
+StandardError=journal+console
 TimeoutStartSec=70
 NoNewPrivileges=yes
 UMask=0077

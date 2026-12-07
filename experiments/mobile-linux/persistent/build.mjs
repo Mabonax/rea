@@ -78,6 +78,28 @@ async function logged(
   }
 }
 
+// Debootstrap's dependency resolver does not expand all of the GTK
+// introspection dependencies or select a D-Bus session provider.
+const profilePackages = {
+  baseline: [],
+  "network-fixture": ["nftables", "python3"],
+  "virtual-phone": [
+    "weston",
+    "libgl1-mesa-dri",
+    "librsvg2-common",
+    "libpam-systemd",
+    "libinput10",
+    "fonts-dejavu-core",
+    "wayland-utils",
+    "python3",
+    "python3-gi",
+    "gir1.2-gtk-4.0",
+    "gir1.2-freedesktop",
+    "dbus-user-session",
+    "foot",
+  ],
+};
+
 export async function bootstrapForeign({
   work,
   keyring,
@@ -101,7 +123,7 @@ export async function bootstrapForeign({
     "--foreign",
     "--force-check-sig",
     "--keyring=" + keyring,
-    "--include=" + include + (profile === "network-fixture" ? ",nftables,python3" : profile === "virtual-phone" ? ",weston,libgl1-mesa-dri,libpam-systemd,libinput10,fonts-dejavu-core,wayland-utils,python3,python3-gi,gir1.2-gtk-4.0,foot" : ""),
+    "--include=" + [include, ...profilePackages[profile]].join(","),
   ];
   if (cache) {
     if (!isAbsolute(cache) || !(await lstat(cache)).isDirectory())
@@ -181,6 +203,7 @@ async function installGuestFiles(root, profile) {
     ...(profile === "virtual-phone" ? [
       ["../virtual-phone/rea-virtual-phone.service", "share/rea/rea-virtual-phone.service", 0o644],
       ["../virtual-phone/weston.ini", "share/rea/weston.ini", 0o644],
+      ["../virtual-phone/seatd.conf", "share/rea/seatd.conf", 0o644],
       ["../virtual-phone/rea-shell.py", "libexec/rea-shell.py", 0o644],
       ["../virtual-phone/shell_data.py", "libexec/shell_data.py", 0o644],
       ["../virtual-phone/rea-shell.css", "share/rea/rea-shell.css", 0o644],

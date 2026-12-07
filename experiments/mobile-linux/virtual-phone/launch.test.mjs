@@ -9,9 +9,10 @@ test("offline graphical ARM64 launch with disposable disk", () => {
   assert.equal(args[args.indexOf("-display")+1], "gtk");
   assert.equal(args[args.indexOf("-nic")+1], "none");
   assert.equal(args[args.indexOf("-machine")+1], "virt");
-  assert.ok(args.includes("virtio-gpu-device"));
-  assert.ok(args.includes("virtio-tablet-device"));
-  assert.ok(args.includes("virtio-keyboard-device"));
+  assert.ok(args.includes("virtio-mmio.force-legacy=false"));
+  assert.ok(args.includes("virtio-gpu-pci,xres=720,yres=1280"));
+  assert.ok(args.includes("virtio-tablet-pci"));
+  assert.ok(args.includes("virtio-keyboard-pci"));
   assert.ok(args.includes("file="+disk.replaceAll(",", ",,")+",format=raw,if=none,id=rea-root,snapshot=on"));
   assert.ok(!args.includes("-blockdev"));
   assert.ok(!args.includes("-netdev"));

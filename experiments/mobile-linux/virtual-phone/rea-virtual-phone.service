@@ -1,8 +1,8 @@
 [Unit]
 Description=REA experimental virtual phone Wayland session
 ConditionKernelCommandLine=rea.virtual-phone=1
-After=systemd-user-sessions.service systemd-logind.service
-Requires=systemd-logind.service
+After=systemd-user-sessions.service systemd-logind.service seatd.service
+Requires=systemd-logind.service seatd.service
 
 [Service]
 Type=simple
@@ -11,18 +11,19 @@ Group=rea
 PAMName=login
 TTYPath=/dev/tty7
 StandardInput=tty
-StandardOutput=journal
-StandardError=journal
+StandardOutput=journal+console
+StandardError=journal+console
 TTYReset=yes
 TTYVHangup=yes
 RuntimeDirectory=rea-virtual-phone
 RuntimeDirectoryMode=0700
+Environment=LIBSEAT_BACKEND=seatd
 Environment=XDG_RUNTIME_DIR=/run/rea-virtual-phone
 Environment=XDG_SESSION_TYPE=wayland
 Environment=XDG_SESSION_CLASS=user
 Environment=XDG_SEAT=seat0
 Environment=XDG_VTNR=7
-ExecStart=/usr/bin/weston --backend=drm --renderer=pixman --tty=7 --config=/usr/local/share/rea/weston.ini
+ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/rea-virtual-phone /usr/bin/weston --socket=wayland-0 --backend=drm --renderer=pixman --config=/usr/local/share/rea/weston.ini
 Restart=no
 TimeoutStopSec=15
 UMask=0077

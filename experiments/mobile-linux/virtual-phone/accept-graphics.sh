@@ -42,6 +42,15 @@ grep -Fq "'wl_output'" /run/rea-wayland-info
 grep -Fq "'wl_seat'" /run/rea-wayland-info
 emit REA_GRAPHICS_WAYLAND_OK
 step=input
+# Weston 14 publishes pointer capability on the first motion event.
+if grep -qw "rea.graphics-input=1" /proc/cmdline; then
+    emit REA_GRAPHICS_POINTER_PROBE
+    for attempt in $(seq 1 15); do
+        timeout 3 runuser -u rea -- env XDG_RUNTIME_DIR=/run/rea-virtual-phone WAYLAND_DISPLAY=wayland-0 wayland-info > /run/rea-wayland-info
+        if grep -Eq 'capabilities:.*pointer' /run/rea-wayland-info; then break; fi
+        sleep 1
+    done
+fi
 grep -Eq 'capabilities:.*pointer' /run/rea-wayland-info
 grep -Eq 'capabilities:.*keyboard' /run/rea-wayland-info
 emit REA_GRAPHICS_INPUT_ADVERTISED
